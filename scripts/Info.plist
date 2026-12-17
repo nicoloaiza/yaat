@@ -15,9 +15,11 @@
   <key>CFBundleExecutable</key>
   <string>yaat</string>
   <key>CFBundleIconFile</key>
-  <string>AppIcon</string>
+  <string>AppIcon.icns</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>11.0</string>
   <key>NSHighResolutionCapable</key>
   <true/>
   <key>LSApplicationCategoryType</key>
