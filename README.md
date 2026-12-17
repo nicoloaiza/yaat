@@ -30,6 +30,15 @@ cargo run
 
 Cada pestaña abre un zsh real dentro de la carpeta donde hayas lanzado yaat.
 
+## Instalar como app de macOS
+
+```sh
+scripts/make-app.sh          # compila release + empaqueta
+cp -R build/Yaat.app ~/Applications/
+```
+
+El icono (Y ámbar + diamante) se regenera con `swift scripts/make-icon.swift`.
+
 ## Configuración (⌘,)
 
 La ventana de configuración (`⌘,` / `Ctrl+,`) maneja proveedores y API keys:
