@@ -1453,6 +1453,14 @@ impl YaatApp {
                         Color32::from_white_alpha(120)
                     };
                     for (i, block) in session.term.blocks.iter().enumerate() {
+                        // el bloque "preamble" (antes del primer prompt)
+                        // puede quedar vacío: nada de cabecera fantasma
+                        if block.prompt.is_empty()
+                            && block.output.is_empty()
+                            && block.exit.is_none()
+                        {
+                            continue;
+                        }
                         let is_open = i + 1 == n;
                         let show_cursor = is_open && session.term.open_prompt();
                         self.render_block(ui, block, show_cursor, cursor_color);

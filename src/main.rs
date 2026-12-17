@@ -2,6 +2,25 @@
 
 use yaat::app::YaatApp;
 
+/// En macOS: fija el icono del Dock directamente en NSApplication.
+/// No depende del bundle, Launch Services ni caches del Dock: el icono
+/// sale del PNG embebido en el binario en cada arranque.
+#[cfg(target_os = "macos")]
+fn set_dock_icon() {
+    use objc::{class, msg_send, sel, sel_impl};
+    static ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
+    unsafe {
+        let app: *mut objc::runtime::Object =
+            msg_send![class!(NSApplication), sharedApplication];
+        let data: *mut objc::runtime::Object = msg_send![class!(NSData),
+            dataWithBytes: ICON_PNG.as_ptr()
+            length: ICON_PNG.len()];
+        let image: *mut objc::runtime::Object = msg_send![class!(NSImage), alloc];
+        let image: *mut objc::runtime::Object = msg_send![image, initWithData: data];
+        let _: () = msg_send![app, setApplicationIconImage: image];
+    }
+}
+
 /// Carga ~/.config/yaat/env (KEY=VALUE) al arranque: la API key y el
 /// proveedor no dependen del shell que lanzó la app.
 fn load_env_file() {
@@ -35,6 +54,10 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "yaat",
         options,
-        Box::new(|cc| Ok(Box::new(YaatApp::new(cc)))),
+        Box::new(|cc| {
+            #[cfg(target_os = "macos")]
+            set_dock_icon();
+            Ok(Box::new(YaatApp::new(cc)))
+        }),
     )
 }
