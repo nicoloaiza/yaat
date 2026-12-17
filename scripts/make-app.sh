@@ -21,7 +21,7 @@ IDENTITY=$(security find-identity -v -p codesigning 2>/dev/null \
   | head -1 | sed -E 's/.*"(.+)"/\1/')
 if [ -n "$IDENTITY" ]; then
   echo "  identidad: $IDENTITY"
-  codesign --force --deep --options runtime --sign "$IDENTITY" "$APP"
+  codesign --force --deep --options runtime --timestamp --sign "$IDENTITY" "$APP"
 else
   echo "  sin identidad en Keychain: firma ad-hoc"
   codesign --force --deep -s - "$APP"
