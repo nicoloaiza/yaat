@@ -95,6 +95,71 @@ impl Session {
     }
 }
 
+// ---------------------------------------------------------------- settings
+
+/// Estado de la ventana de configuración (⌘,).
+struct SettingsUi {
+    open: bool,
+    /// "ollama" | "claude" | "openai" | "openrouter"
+    provider: String,
+    anthropic_key: String,
+    openai_key: String,
+    openrouter_key: String,
+    model_claude: String,
+    model_openai: String,
+    model_openrouter: String,
+    model_ollama: String,
+    ollama_url: String,
+    /// (ok, mensaje) del último guardado
+    status: Option<(bool, String)>,
+}
+
+impl SettingsUi {
+    fn closed() -> Self {
+        Self {
+            open: false,
+            provider: "ollama".into(),
+            anthropic_key: String::new(),
+            openai_key: String::new(),
+            openrouter_key: String::new(),
+            model_claude: "claude-sonnet-5-5".into(),
+            model_openai: String::new(),
+            model_openrouter: String::new(),
+            model_ollama: String::new(),
+            ollama_url: "http://127.0.0.1:11434".into(),
+            status: None,
+        }
+    }
+
+    /// Mapa a persistir: solo claves con valor.
+    fn build_env(&self) -> std::collections::BTreeMap<String, String> {
+        let mut m = std::collections::BTreeMap::new();
+        m.insert("YAAT_PROVIDER".into(), self.provider.clone());
+        let model = match self.provider.as_str() {
+            "claude" => self.model_claude.clone(),
+            "openai" => self.model_openai.clone(),
+            "openrouter" => self.model_openrouter.clone(),
+            _ => self.model_ollama.clone(),
+        };
+        if !model.is_empty() {
+            m.insert("YAAT_MODEL".into(), model);
+        }
+        if !self.anthropic_key.is_empty() {
+            m.insert("ANTHROPIC_API_KEY".into(), self.anthropic_key.clone());
+        }
+        if !self.openai_key.is_empty() {
+            m.insert("OPENAI_API_KEY".into(), self.openai_key.clone());
+        }
+        if !self.openrouter_key.is_empty() {
+            m.insert("OPENROUTER_API_KEY".into(), self.openrouter_key.clone());
+        }
+        if self.provider == "ollama" && !self.ollama_url.is_empty() {
+            m.insert("YAAT_OLLAMA_URL".into(), self.ollama_url.clone());
+        }
+        m
+    }
+}
+
 // ---------------------------------------------------------------- app
 
 /// Punto de selección: línea (índice global) + columna.
@@ -150,6 +215,8 @@ pub struct YaatApp {
     sel: Option<SelRange>,
     sel_drag_anchor: Option<SelPt>,
     sel_drag_active: bool,
+    /// Ventana de configuración (⌘,).
+    settings: SettingsUi,
     /// Multi-clic: contador, momento/pos del último clic y granularidad.
     click_count: u8,
     last_click: Option<(f64, Pos2)>,
@@ -174,6 +241,7 @@ impl YaatApp {
             sel: None,
             sel_drag_anchor: None,
             sel_drag_active: false,
+            settings: SettingsUi::closed(),
             click_count: 0,
             last_click: None,
             sel_granularity: SelGranularity::Chars,
@@ -305,6 +373,9 @@ impl YaatApp {
             .agent
             .as_ref()
             .is_some_and(|a| !a.done || a.pending_approve.is_some());
+        // mientras se edita un campo de la ventana de config, el teclado
+        // es de ese campo
+        let settings_kb = self.settings.open && ctx.wants_keyboard_input();
 
         let mut out: Vec<u8> = Vec::new();
         let mut new_tab = false;
@@ -314,6 +385,7 @@ impl YaatApp {
         let mut hit_edit = false;
         let mut toggle_ai_mode = false;
         let mut launch_agent = false;
+        let mut toggle_settings = false;
 
         for ev in events {
             match ev {
@@ -335,6 +407,15 @@ impl YaatApp {
                     close_tab = true;
                 }
                 Event::Key {
+                    key: Key::Comma,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } if modifiers.command || modifiers.ctrl => {
+                    // ⌘, ventana de configuración
+                    toggle_settings = true;
+                }
+                Event::Key {
                     key: Key::K,
                     pressed: true,
                     modifiers,
@@ -353,6 +434,7 @@ impl YaatApp {
                     // no abre nada). Con una consulta en vuelo se ignora.
                     toggle_ai_mode = true;
                 }
+                _ if settings_kb => {}
                 _ if has_ai => {
                     // Flujo IA activo: solo escuchamos las teclas de decisión.
                     match ev {
@@ -502,18 +584,22 @@ impl YaatApp {
                                 }
                             }
                             Key::Escape => {
-                                let report_visible = self.sessions[self.active]
-                                    .agent
-                                    .as_ref()
-                                    .is_some_and(|a| a.done);
-                                if report_visible {
-                                    // esc oculta el reporte del agente
-                                    self.sessions[self.active].agent = None;
-                                } else if self.sessions[self.active].ai_mode {
-                                    // esc sale del modo IA (no llega al shell)
-                                    self.sessions[self.active].ai_mode = false;
+                                if self.settings.open {
+                                    self.settings.open = false;
                                 } else {
-                                    out.push(0x1b);
+                                    let report_visible = self.sessions[self.active]
+                                        .agent
+                                        .as_ref()
+                                        .is_some_and(|a| a.done);
+                                    if report_visible {
+                                        // esc oculta el reporte del agente
+                                        self.sessions[self.active].agent = None;
+                                    } else if self.sessions[self.active].ai_mode {
+                                        // esc sale del modo IA (no llega al shell)
+                                        self.sessions[self.active].ai_mode = false;
+                                    } else {
+                                        out.push(0x1b);
+                                    }
                                 }
                             }
                             Key::ArrowUp => out.extend_from_slice(b"\x1b[A"),
@@ -533,6 +619,13 @@ impl YaatApp {
             }
         }
 
+        if toggle_settings {
+            if self.settings.open {
+                self.settings.open = false;
+            } else {
+                self.open_settings();
+            }
+        }
         if new_tab {
             self.open_new_tab();
         }
@@ -840,6 +933,181 @@ impl YaatApp {
 
     // ------------------------------------------------------ bloques
 
+    /// Abre la ventana de configuración cargando lo ACTIVO ahora.
+    fn open_settings(&mut self) {
+        let env = crate::config::active_env();
+        let g = |k: &str| env.get(k).cloned().unwrap_or_default();
+        let provider = std::env::var("YAAT_PROVIDER").unwrap_or_else(|_| "ollama".into());
+        let active_model = std::env::var("YAAT_MODEL").unwrap_or_default();
+        self.settings = SettingsUi {
+            open: true,
+            model_claude: if provider == "claude" && !active_model.is_empty() {
+                active_model.clone()
+            } else {
+                "claude-sonnet-5-5".into()
+            },
+            model_openai: if provider == "openai" {
+                active_model.clone()
+            } else {
+                String::new()
+            },
+            model_openrouter: if provider == "openrouter" {
+                active_model.clone()
+            } else {
+                String::new()
+            },
+            model_ollama: if provider == "ollama" && !active_model.is_empty() {
+                active_model
+            } else {
+                crate::ai::pick_model().unwrap_or_default()
+            },
+            provider,
+            anthropic_key: g("ANTHROPIC_API_KEY"),
+            openai_key: g("OPENAI_API_KEY"),
+            openrouter_key: g("OPENROUTER_API_KEY"),
+            ollama_url: g("YAAT_OLLAMA_URL"),
+            status: None,
+        };
+    }
+
+    /// Ventana de configuración (⌘,): proveedor activo, keys y modelos.
+    fn render_settings(&mut self, ctx: &egui::Context) {
+        if !self.settings.open {
+            return;
+        }
+        let mut close = false;
+        let mut save = false;
+        egui::Window::new("Configuración de yaat")
+            .collapsible(false)
+            .resizable(false)
+            .min_width(480.0)
+            .default_pos(ctx.screen_rect().center() - egui::vec2(260.0, 240.0))
+            .show(ctx, |ui| {
+                ui.label(
+                    egui::RichText::new(
+                        "Los cambios aplican al instante (sin reiniciar) y se guardan en ~/.config/yaat/env",
+                    )
+                    .size(10.5)
+                    .weak(),
+                );
+                ui.add_space(6.0);
+
+                ui.label(egui::RichText::new("Proveedor activo").strong());
+                ui.horizontal(|ui| {
+                    for (id, name) in [
+                        ("ollama", "Ollama (local)"),
+                        ("claude", "Claude"),
+                        ("openai", "OpenAI"),
+                        ("openrouter", "OpenRouter"),
+                    ] {
+                        let sel = self.settings.provider == id;
+                        if ui.selectable_label(sel, name).clicked() {
+                            self.settings.provider = id.into();
+                        }
+                    }
+                });
+                ui.add_space(6.0);
+
+                egui::CollapsingHeader::new("Anthropic (Claude)")
+                    .default_open(true)
+                    .show(ui, |ui| {
+                        ui.label(egui::RichText::new("API key — la obtienes en console.anthropic.com").size(10.5).weak());
+                        egui::TextEdit::singleline(&mut self.settings.anthropic_key)
+                            .desired_width(f32::INFINITY)
+                            .hint_text("sk-ant-…")
+                            .show(ui);
+                        ui.label(egui::RichText::new("Modelo").size(10.5).weak());
+                        egui::TextEdit::singleline(&mut self.settings.model_claude)
+                            .desired_width(f32::INFINITY)
+                            .show(ui);
+                    });
+
+                egui::CollapsingHeader::new("OpenAI")
+                    .default_open(false)
+                    .show(ui, |ui| {
+                        ui.label(egui::RichText::new("API key — platform.openai.com").size(10.5).weak());
+                        egui::TextEdit::singleline(&mut self.settings.openai_key)
+                            .desired_width(f32::INFINITY)
+                            .hint_text("sk-…")
+                            .show(ui);
+                        ui.label(egui::RichText::new("Modelo (p. ej. gpt-…)").size(10.5).weak());
+                        egui::TextEdit::singleline(&mut self.settings.model_openai)
+                            .desired_width(f32::INFINITY)
+                            .show(ui);
+                    });
+
+                egui::CollapsingHeader::new("OpenRouter")
+                    .default_open(false)
+                    .show(ui, |ui| {
+                        ui.label(
+                            egui::RichText::new(
+                                "API key — openrouter.ai · da acceso a cientos de modelos (DeepSeek, Gemini, Llama…)",
+                            )
+                            .size(10.5)
+                            .weak(),
+                        );
+                        egui::TextEdit::singleline(&mut self.settings.openrouter_key)
+                            .desired_width(f32::INFINITY)
+                            .hint_text("sk-or-…")
+                            .show(ui);
+                        ui.label(
+                            egui::RichText::new("Modelo (formato proveedor/modelo, p. ej. deepseek/deepseek-chat)")
+                                .size(10.5)
+                                .weak(),
+                        );
+                        egui::TextEdit::singleline(&mut self.settings.model_openrouter)
+                            .desired_width(f32::INFINITY)
+                            .show(ui);
+                    });
+
+                egui::CollapsingHeader::new("Ollama (local)")
+                    .default_open(false)
+                    .show(ui, |ui| {
+                        ui.label(egui::RichText::new("Sin key: corre en tu máquina. Modelo:").size(10.5).weak());
+                        egui::TextEdit::singleline(&mut self.settings.model_ollama)
+                            .desired_width(f32::INFINITY)
+                            .show(ui);
+                        ui.label(egui::RichText::new("URL base").size(10.5).weak());
+                        egui::TextEdit::singleline(&mut self.settings.ollama_url)
+                            .desired_width(f32::INFINITY)
+                            .show(ui);
+                    });
+
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Guardar y aplicar").clicked() {
+                        save = true;
+                    }
+                    if ui.button("Cerrar (esc)").clicked() {
+                        close = true;
+                    }
+                    if let Some((ok, msg)) = &self.settings.status {
+                        ui.label(
+                            egui::RichText::new(msg)
+                                .size(11.0)
+                                .color(if *ok { EXIT_OK } else { EXIT_ERR }),
+                        );
+                    }
+                });
+            });
+
+        if save {
+            let map = self.settings.build_env();
+            crate::config::apply(&map);
+            let res = crate::config::write_env(&map);
+            self.settings.status = Some(match res {
+                Ok(()) => (
+                    true,
+                    format!("guardado ✓ — proveedor activo: {}", self.settings.provider),
+                ),
+                Err(e) => (false, format!("no se pudo escribir el archivo: {e}")),
+            });
+        }
+        if close {
+            self.settings.open = false;
+        }
+    }
+
     fn handle_resize(&mut self, ctx: &egui::Context) {
         let (cell_w, line_h) = ctx.fonts(|f| {
             let g = f.layout_no_wrap("MM".to_owned(), self.font_id.clone(), Color32::WHITE);
@@ -1131,7 +1399,7 @@ impl YaatApp {
         let g_hint = ui.ctx().fonts(|f| {
             f.layout_no_wrap(
                 format!(
-                    " {m}K modo IA · {m}T pestaña · {m}V pegar ",
+                    " {m}K IA · {m}T pestaña · {m}, config ",
                     m = crate::platform::MOD_LABEL
                 ),
                 fid_hint,
@@ -1822,5 +2090,6 @@ impl eframe::App for YaatApp {
             .show(ctx, |ui| self.render_blocks(ui));
 
         self.handle_selection(ctx);
+        self.render_settings(ctx);
     }
 }

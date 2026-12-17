@@ -30,17 +30,21 @@ cargo run
 
 Cada pestaña abre un zsh real dentro de la carpeta donde hayas lanzado yaat.
 
-## Configuración
+## Configuración (⌘,)
 
-`~/.config/yaat/env` (se carga al arrancar):
+La ventana de configuración (`⌘,` / `Ctrl+,`) maneja proveedores y API keys:
+aplica **al instante** (sin reiniciar) y persiste en `~/.config/yaat/env`.
 
-```
-ANTHROPIC_API_KEY=sk-ant-…     # motor Claude para la IA y el harness
-YAAT_PROVIDER=claude           # o "ollama" (default, local y offline)
-YAAT_MODEL=claude-sonnet-5-5   # o el modelo local que uses
-```
+| Proveedor | API key | Modelos |
+|---|---|---|
+| **Ollama** (local, default) | — | cualquier modelo instalado (`qwen…`, `llama…`) |
+| **Anthropic** (Claude) | `ANTHROPIC_API_KEY` | `claude-sonnet-5-5`, … |
+| **OpenAI** | `OPENAI_API_KEY` | `gpt-…` |
+| **OpenRouter** | `OPENROUTER_API_KEY` | cientos: `deepseek/…`, `google/…`, `meta-llama/…` |
 
-Sin archivo o sin key, yaat usa Ollama en `127.0.0.1:11434`.
+Sin archivo o sin key, yaat usa Ollama en `http://127.0.0.1:11434`
+(editable con `YAAT_OLLAMA_URL`). El coste estimado de la barra de estado
+usa `YAAT_PRICE_IN` / `YAAT_PRICE_OUT` (USD por millón de tokens).
 
 ## Uso
 

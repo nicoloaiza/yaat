@@ -1,8 +1,8 @@
-//! IA: lenguaje natural -> comando zsh, vía Ollama local (http://127.0.0.1:11434).
+//! IA: clasificación de riesgo y limpieza de respuestas del modelo.
+//! La generación vive en `provider` (multi-proveedor); aquí queda la
+//! política (read-only) y la extracción de comandos.
 
 use std::time::Duration;
-
-const OLLAMA_BASE: &str = "http://127.0.0.1:11434";
 
 /// Elige modelo: YAAT_MODEL > preferencia (qwen/cod/llama…) > el primero instalado.
 pub fn pick_model() -> Result<String, String> {
@@ -12,7 +12,7 @@ pub fn pick_model() -> Result<String, String> {
         }
     }
 
-    let resp = ureq::get(format!("{OLLAMA_BASE}/api/tags").as_str())
+    let resp = ureq::get(format!("{}/api/tags", crate::config::ollama_base()).as_str())
         .timeout(Duration::from_secs(5))
         .call()
         .map_err(|_| "No se pudo conectar con Ollama. ¿Está corriendo? (`ollama serve`)".to_string())?;

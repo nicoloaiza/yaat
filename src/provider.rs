@@ -9,6 +9,8 @@ use std::time::Duration;
 pub enum Provider {
     Ollama,
     Claude,
+    OpenAI,
+    OpenRouter,
 }
 
 /// Una llamada a herramienta pedida por el modelo.
@@ -47,11 +49,15 @@ pub enum AgentMsg {
 pub fn detect() -> (Provider, String) {
     let provider = match std::env::var("YAAT_PROVIDER").as_deref() {
         Ok("claude") | Ok("anthropic") => Provider::Claude,
+        Ok("openai") => Provider::OpenAI,
+        Ok("openrouter") => Provider::OpenRouter,
         _ => Provider::Ollama,
     };
     let model = std::env::var("YAAT_MODEL").unwrap_or_else(|_| match provider {
         Provider::Claude => "claude-sonnet-5-5".into(),
         Provider::Ollama => crate::ai::pick_model().unwrap_or_else(|_| "qwen3.6".into()),
+        // sin default inventado: se configura en la ventana (⌘,)
+        Provider::OpenAI | Provider::OpenRouter => String::new(),
     });
     (provider, model)
 }
@@ -134,11 +140,29 @@ pub fn chat(system: &str, messages: &[AgentMsg], tools: &Value) -> Result<ChatTu
     let result = match provider {
         Provider::Ollama => chat_ollama(&model, system, messages, tools),
         Provider::Claude => chat_claude(&model, system, messages, tools),
+        Provider::OpenAI => chat_openai_compat(
+            &model,
+            "https://api.openai.com/v1/chat/completions",
+            "OPENAI_API_KEY",
+            system,
+            messages,
+            tools,
+        ),
+        Provider::OpenRouter => chat_openai_compat(
+            &model,
+            "https://openrouter.ai/api/v1/chat/completions",
+            "OPENROUTER_API_KEY",
+            system,
+            messages,
+            tools,
+        ),
     };
     if let Err(e) = &result {
         let label = match provider {
             Provider::Ollama => "ollama",
             Provider::Claude => "claude",
+            Provider::OpenAI => "openai",
+            Provider::OpenRouter => "openrouter",
         };
         log_error(label, &model, e);
     }
@@ -234,7 +258,8 @@ fn chat_ollama(model: &str, system: &str, messages: &[AgentMsg], tools: &Value) 
     if has_tools {
         body["tools"] = tools.clone();
     }
-    let resp = ureq::post("http://127.0.0.1:11434/api/chat")
+    let base = crate::config::ollama_base();
+    let resp = ureq::post(format!("{base}/api/chat").as_str())
         .timeout(Duration::from_secs(180))
         .send_json(body)
         .map_err(|e| format!("fallo llamando a Ollama: {e}"))?;
@@ -287,6 +312,113 @@ fn to_ollama_msg(m: &AgentMsg) -> Value {
             "role": "tool",
             "tool_name": name,
             "content": content
+        }),
+    }
+}
+
+// -------------------------------------------------- OpenAI-compatible
+// Cubre OpenAI, OpenRouter (y por ende Groq/Together/DeepSeek vía
+// OpenRouter). Formato functions con tool_call_id.
+
+fn chat_openai_compat(
+    model: &str,
+    endpoint: &str,
+    key_var: &str,
+    system: &str,
+    messages: &[AgentMsg],
+    tools: &Value,
+) -> Result<ChatTurn, String> {
+    if model.trim().is_empty() {
+        return Err("falta el modelo de este proveedor: ábrelo con ⌘, \
+                    (configuración) y escribe el modelo (p. ej. gpt-… o \
+                    openrouter/…)"
+            .into());
+    }
+    let key = std::env::var(key_var)
+        .map_err(|_| format!("falta {key_var}: ábrelo con ⌘, (configuración) y pega tu API key"))?;
+
+    let mut msgs = vec![json!({ "role": "system", "content": system })];
+    for m in messages {
+        msgs.push(to_openai_msg(m));
+    }
+    let has_tools = tools.as_array().is_some_and(|a| !a.is_empty());
+    let mut body = json!({
+        "model": model,
+        "stream": false,
+        "messages": msgs,
+    });
+    if has_tools {
+        body["tools"] = tools.clone();
+    }
+
+    let resp = ureq::post(endpoint)
+        .set("Authorization", format!("Bearer {key}").as_str())
+        .timeout(Duration::from_secs(180))
+        .send_json(body)
+        .map_err(|e| format!("fallo llamando al proveedor: {e}"))?;
+    let v: Value = resp
+        .into_json()
+        .map_err(|e| format!("respuesta inválida del proveedor: {e}"))?;
+
+    track_usage(
+        v["usage"]["prompt_tokens"].as_u64().unwrap_or(0),
+        v["usage"]["completion_tokens"].as_u64().unwrap_or(0),
+        false,
+    );
+
+    let m = &v["choices"][0]["message"];
+    let text = m["content"].as_str().unwrap_or_default().to_string();
+    let mut calls = Vec::new();
+    if let Some(arr) = m["tool_calls"].as_array() {
+        for tc in arr {
+            let Some(name) = tc["function"]["name"].as_str() else { continue };
+            let id = tc["id"].as_str().unwrap_or_default().to_string();
+            let args = &tc["function"]["arguments"];
+            // OpenAI manda los argumentos como STRING json
+            let input = if args.is_object() {
+                args.clone()
+            } else if let Some(s) = args.as_str() {
+                serde_json::from_str(s).unwrap_or_else(|_| json!({}))
+            } else {
+                json!({})
+            };
+            calls.push(ToolCall {
+                id,
+                name: name.to_string(),
+                input,
+            });
+        }
+    }
+    Ok(ChatTurn { text, calls })
+}
+
+fn to_openai_msg(m: &AgentMsg) -> Value {
+    match m {
+        AgentMsg::User(s) => json!({ "role": "user", "content": s }),
+        AgentMsg::Assistant { text, calls } => {
+            let tcs: Vec<Value> = calls
+                .iter()
+                .map(|c| {
+                    json!({
+                        "id": c.id,
+                        "type": "function",
+                        "function": {
+                            "name": c.name,
+                            "arguments": c.input.to_string(),
+                        }
+                    })
+                })
+                .collect();
+            json!({
+                "role": "assistant",
+                "content": text,
+                "tool_calls": tcs,
+            })
+        }
+        AgentMsg::ToolResult { id, content, .. } => json!({
+            "role": "tool",
+            "tool_call_id": id,
+            "content": content,
         }),
     }
 }
