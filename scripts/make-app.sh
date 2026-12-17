@@ -16,12 +16,16 @@ cp assets/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 cp scripts/Info.plist "$APP/Contents/Info.plist"
 
 echo "▸ firmando…"
-IDENTITY=$(security find-identity -v -p codesigning 2>/dev/null \
-  | grep -E "Developer ID Application|Apple Development" \
-  | head -1 | sed -E 's/.*"(.+)"/\1/')
-if [ -n "$IDENTITY" ]; then
-  echo "  identidad: $IDENTITY"
-  codesign --force --deep --options runtime --timestamp --sign "$IDENTITY" "$APP"
+LINE=$(security find-identity -v -p codesigning 2>/dev/null | grep "Developer ID Application" | head -1)
+if [ -z "$LINE" ]; then
+  LINE=$(security find-identity -v -p codesigning 2>/dev/null | grep "Apple Development" | head -1)
+fi
+if [ -n "$LINE" ]; then
+  # el hash (SHA-1) identifica el cert sin ambigüedad de nombres
+  HASH=$(echo "$LINE" | awk -F'"' '{print $1}' | awk '{print $2}')
+  NAME=$(echo "$LINE" | awk -F'"' '{print $2}')
+  echo "  identidad: $NAME"
+  codesign --force --deep --options runtime --timestamp --sign "$HASH" "$APP"
 else
   echo "  sin identidad en Keychain: firma ad-hoc"
   codesign --force --deep -s - "$APP"

@@ -4088,7 +4088,6 @@ name = "yaat"
 version = "0.1.0"
 dependencies = [
  "eframe",
- "objc",
  "portable-pty",
  "serde_json",
  "ureq",
