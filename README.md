@@ -1,6 +1,6 @@
 # yaat
 
-*Yet Another Agent Terminal* — un terminal con bloques estilo Warp, con IA
+*Yet Another Agentic Terminal* — un terminal con bloques estilo Warp, con IA
 integrada (one-shot y agente multi-paso), construido en Rust.
 
 ## Requisitos
