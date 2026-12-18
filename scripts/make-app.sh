@@ -25,10 +25,14 @@ if [ -n "$LINE" ]; then
   HASH=$(echo "$LINE" | awk -F'"' '{print $1}' | awk '{print $2}')
   NAME=$(echo "$LINE" | awk -F'"' '{print $2}')
   echo "  identidad: $NAME"
-  codesign --force --deep --options runtime --timestamp --sign "$HASH" "$APP"
+  # sin --deep (Apple lo desaconseja): se firma de adentro hacia afuera —
+  # primero el ejecutable, luego el bundle
+  codesign --force --options runtime --timestamp --sign "$HASH" "$APP/Contents/MacOS/yaat"
+  codesign --force --options runtime --timestamp --sign "$HASH" "$APP"
 else
   echo "  sin identidad en Keychain: firma ad-hoc"
-  codesign --force --deep -s - "$APP"
+  codesign --force -s - "$APP/Contents/MacOS/yaat"
+  codesign --force -s - "$APP"
 fi
 
 echo "▸ instalando en ~/Applications…"

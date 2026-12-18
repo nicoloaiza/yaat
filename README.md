@@ -42,7 +42,11 @@ El icono (Y ámbar + diamante) se regenera con `swift scripts/make-icon.swift`.
 ## Configuración (⌘,)
 
 La ventana de configuración (`⌘,` / `Ctrl+,`) maneja proveedores y API keys:
-aplica **al instante** (sin reiniciar) y persiste en `~/.config/yaat/env`.
+aplica **al instante** (sin reiniciar). Lo no secreto se guarda en
+`~/.config/yaat/env` (permisos 600); las **API keys van al Llavero de macOS**
+(servicio `yaat`). En Linux las keys quedan en ese archivo 600.
+
+Prioridad: variables de entorno > Llavero/archivo > defaults.
 
 | Proveedor | API key | Modelos |
 |---|---|---|
@@ -52,8 +56,15 @@ aplica **al instante** (sin reiniciar) y persiste en `~/.config/yaat/env`.
 | **OpenRouter** | `OPENROUTER_API_KEY` | cientos: `deepseek/…`, `google/…`, `meta-llama/…` |
 
 Sin archivo o sin key, yaat usa Ollama en `http://127.0.0.1:11434`
-(editable con `YAAT_OLLAMA_URL`). El coste estimado de la barra de estado
-usa `YAAT_PRICE_IN` / `YAAT_PRICE_OUT` (USD por millón de tokens).
+(editable con `YAAT_OLLAMA_URL`).
+
+| Variable | Para qué |
+|---|---|
+| `YAAT_PROVIDER` | `ollama` · `claude` · `openai` · `openrouter` |
+| `YAAT_MODEL_CLAUDE`, `YAAT_MODEL_OPENAI`, `YAAT_MODEL_OPENROUTER`, `YAAT_MODEL_OLLAMA` | modelo por proveedor (`YAAT_MODEL` sigue valiendo para el activo) |
+| `YAAT_PRICE_IN` / `YAAT_PRICE_OUT` | USD por millón de tokens para el coste estimado (Claude tiene default; OpenAI/OpenRouter solo si lo configuras) |
+| `YAAT_PROMPT=0` | usar tu prompt (p10k, starship…) en vez del `>` de yaat |
+| `YAAT_AGENT_TIMEOUT` | segundos máximos por comando del agente (default 120) |
 
 ## Uso
 
@@ -72,10 +83,19 @@ usa `YAAT_PRICE_IN` / `YAAT_PRICE_OUT` (USD por millón de tokens).
 
 ### El harness
 
-`⌘⇧K` con una misión escrita: el agente llama herramientas (`run_command`
-en tu shell real, `read_file`, `list_dir`), ve cada resultado y decide el
-paso siguiente. Los comandos de solo lectura corren solos; los que crean,
-borran, sobrescriben o instalan piden tu aprobación con botones.
+`⌘⇧K` con una misión escrita: el agente llama herramientas (`run_command`,
+`read_file`, `list_dir`), ve cada resultado y decide el paso siguiente.
+
+Los comandos del agente corren en un `zsh -l -c` **aparte** (no en tu
+prompt): sin TTY, con timeout, paginadores desactivados y sin tus API keys
+en el entorno. Su `cd` persiste entre pasos. Aparecen en la pestaña como
+bloques marcados "agente".
+
+Los comandos de solo lectura corren solos; los que crean, borran,
+sobrescriben, instalan, ejecutan código indirecto (`$(…)`, `<(…)`,
+`fd -x`, `rg --pre`…) o tocan credenciales piden tu aprobación. Las rutas
+con credenciales (`~/.ssh`, `.env`, `~/.config/yaat`…) no se leen, y los
+tokens que aparezcan en salidas se redactan antes de ir al modelo.
 
 La misión solo se cierra vía `finish(status, evidence)` — y la app **audita
 la evidencia**: rechaza un "done" cuyo último comando falló o cuyos archivos
@@ -88,8 +108,19 @@ Los fallos de IA quedan en `~/.config/yaat/log`.
 ## Estado del proyecto
 
 MVP funcional: bloques (OSC 133), pestañas, IA one-shot, harness con
-verificación de evidencia, proveedores Ollama/Claude, copiado completo.
+verificación de evidencia, proveedores Ollama/Claude/OpenAI/OpenRouter,
+copiado completo, pantalla alternativa básica (vim, htop, less).
 
 Pendiente del roadmap: editor de input propio (multilínea), paleta de
-comandos, scroll por bloques (colapsar), modo raw para apps full-screen
-(vim), splits, temas.
+comandos, scroll por bloques (colapsar), splits, temas, y evaluar
+`alacritty_terminal` como motor de emulación completo.
+
+## Desarrollo
+
+```sh
+cargo test               # tests unitarios
+cargo run --bin smoke    # PTY + zsh + bloques de punta a punta
+cargo clippy --all-targets -- -D warnings
+```
+
+La CI (GitHub Actions) corre todo eso en macOS y Linux.
