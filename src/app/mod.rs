@@ -170,6 +170,8 @@ pub struct YaatApp {
     click_count: u8,
     last_click: Option<(f64, Pos2)>,
     sel_granularity: SelGranularity,
+    /// Eventos de teclado del frame, copiados antes de que egui los vea.
+    raw_events: Vec<egui::Event>,
     /// Error al abrir una pestaña (se muestra en la barra de estado).
     toast: Option<(String, f64)>,
 }
@@ -199,6 +201,7 @@ impl YaatApp {
             last_click: None,
             sel_granularity: SelGranularity::Chars,
             toast: None,
+            raw_events: Vec::new(),
         }
     }
 
@@ -316,6 +319,25 @@ fn paint_diamond(ui: &egui::Ui, c: Pos2, r: f32, color: Color32) {
 }
 
 impl eframe::App for YaatApp {
+    /// Antes de que egui procese la entrada: guardamos todos los eventos
+    /// para el terminal y le quitamos a egui Tab/Enter/Espacio, que usa
+    /// para mover el foco y "presionar" botones (Tab para autocompletar
+    /// saltaba de pestaña). Con la configuración abierta, egui los recibe.
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        self.raw_events = raw_input.events.clone();
+        if !self.settings.open {
+            raw_input.events.retain(|e| {
+                !matches!(
+                    e,
+                    egui::Event::Key {
+                        key: egui::Key::Tab | egui::Key::Enter | egui::Key::Space,
+                        ..
+                    }
+                )
+            });
+        }
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain_all();
 
@@ -354,6 +376,18 @@ impl eframe::App for YaatApp {
 
         self.handle_selection(ctx);
         self.render_settings(ctx);
+
+        // Ningún widget se queda con el foco del teclado: si no, egui usa Tab
+        // (autocompletar del shell) para pasar el foco a una pestaña y el
+        // siguiente Enter la "presionaba", saltando de pestaña. Solo la
+        // ventana de configuración necesita foco (sus campos de texto).
+        if !self.settings.open {
+            ctx.memory_mut(|m| {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id);
+                }
+            });
+        }
 
         // Redibujado bajo demanda: el PTY, la IA y el agente avisan cuando
         // llega algo. Solo si hay un contador visible (duración de un

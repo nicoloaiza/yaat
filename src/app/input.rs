@@ -62,7 +62,8 @@ impl YaatApp {
     }
 
     pub(super) fn handle_input(&mut self, ctx: &egui::Context) {
-        let events = ctx.input(|i| i.events.clone());
+        // los eventos originales (raw_input_hook se los quitó a egui)
+        let events = std::mem::take(&mut self.raw_events);
         let mode = self.input_mode(ctx);
         let app_cursor = self.sessions[self.active].term.app_cursor;
         let bracketed = self.sessions[self.active].term.bracketed_paste;

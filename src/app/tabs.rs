@@ -61,19 +61,31 @@ impl YaatApp {
     pub(super) fn render_tabs(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.add_space(4.0);
+            // el clic se aplica DESPUÉS del bucle: cerrar una pestaña a mitad
+            // del dibujo dejaba índices inválidos y la app se caía
+            let mut clicked: Option<(usize, bool)> = None;
             for i in 0..self.sessions.len() {
-                self.render_tab(ui, i);
+                if let Some(on_x) = self.render_tab(ui, i) {
+                    clicked = Some((i, on_x));
+                }
                 ui.add_space(4.0);
             }
             ui.add_space(6.0);
-            if self.render_plus_button(ui).clicked() {
+            let plus = self.render_plus_button(ui).clicked();
+            match clicked {
+                Some((i, true)) => self.close_tab_at(i),
+                Some((i, false)) => self.activate_tab(i),
+                None => {}
+            }
+            if plus {
                 self.open_new_tab();
             }
         });
     }
 
     /// Una pestaña dibujada a mano: título + zona ✕ integrada.
-    fn render_tab(&mut self, ui: &mut egui::Ui, i: usize) {
+    /// Devuelve Some(clic_en_✕) si la pestaña recibió un clic.
+    fn render_tab(&mut self, ui: &mut egui::Ui, i: usize) -> Option<bool> {
         let (title, has_new, cwd) = {
             let s = &self.sessions[i];
             (s.title(), s.has_new, s.term.cwd.clone())
@@ -143,13 +155,7 @@ impl YaatApp {
             resp.on_hover_text(cwd);
         }
 
-        if clicked {
-            if on_x {
-                self.close_tab_at(i);
-            } else {
-                self.activate_tab(i);
-            }
-        }
+        clicked.then_some(on_x)
     }
 
     /// Botón "+" dibujado con el painter (nítido a cualquier DPI).
