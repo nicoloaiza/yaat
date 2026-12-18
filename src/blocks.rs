@@ -57,7 +57,7 @@ impl Block {
             let mut out = String::new();
             for y in y0..self.prompt.lines.len() {
                 let x = if y == y0 { x0 } else { 0 };
-                out.push_str(&self.prompt.text_from(y, x));
+                out.push_str(&strip_rprompt(&self.prompt.text_from(y, x)));
             }
             return out.trim().to_string();
         }
@@ -406,6 +406,16 @@ impl Perform for Terminal {
     fn unhook(&mut self) {}
 }
 
+/// Quita el RPROMPT (p10k/starship lo dejan a la derecha de la línea): lo
+/// que venga tras un hueco de 3+ espacios hasta el final.
+fn strip_rprompt(line: &str) -> String {
+    let t = line.trim_end();
+    match t.find("   ") {
+        Some(i) if !t[i..].trim().is_empty() => t[..i].to_string(),
+        _ => t.to_string(),
+    }
+}
+
 /// Decodifica %XX (OSC 7 puede venir codificado).
 fn percent_decode(s: &str) -> String {
     let bytes = s.as_bytes();
@@ -481,6 +491,14 @@ mod tests {
         assert!(!t.blocks[n - 1].agent);
         assert_eq!(t.blocks[n - 2].command_text(), "ls");
         assert!(t.open_prompt());
+    }
+
+    #[test]
+    fn el_rprompt_no_entra_en_el_comando() {
+        let mut t = Terminal::new(60, 24);
+        feed(&mut t, b"\x1b]133;A\x07~ \x1b]133;B\x07ls -la                        \xe2\x9c\x94 10:32");
+        feed(&mut t, b"\r\n\x1b]133;C\x07\x1b]133;D;0\x07");
+        assert_eq!(t.blocks.last().unwrap().command_text(), "ls -la");
     }
 
     #[test]
