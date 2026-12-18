@@ -3,6 +3,7 @@
 
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, Rounding, Sense, Shape};
 
+use super::icons::{self, Icon};
 use super::selection::{sel_normalized, HitLine};
 use super::{
     block_text, paint_diamond, BlockAction, YaatApp, DOT, EXIT_ERR, EXIT_OK, H_CHROME, PILL_BG,
@@ -129,7 +130,7 @@ impl YaatApp {
         let g_hint = ui.ctx().fonts(|f| {
             f.layout_no_wrap(
                 format!(
-                    " {m}K IA · {m}↑↓ bloques · {m}T pestaña · {m}, config ",
+                    " {m}K IA · {m}T pestaña · {m}, config ",
                     m = crate::platform::MOD_LABEL
                 ),
                 fid_hint,
@@ -155,7 +156,7 @@ impl YaatApp {
         let model = if model.is_empty() { "auto" } else { model };
         let g_model = ui.ctx().fonts(|f| {
             f.layout_no_wrap(
-                format!(" ◆ {} · {} ", cfg.provider.id(), model),
+                format!("{} · {}", cfg.provider.id(), model),
                 FontId::proportional(11.0),
                 Color32::from_gray(150),
             )
@@ -179,9 +180,11 @@ impl YaatApp {
             x += g.size().x + gap;
         }
         {
+            // rombo + texto, con margen interno para el fondo al pasar el puntero
+            let lead = 18.0;
             let r = Rect::from_min_size(
                 Pos2::new(x, cy - g_model.size().y / 2.0 - 2.0),
-                g_model.size() + egui::vec2(0.0, 4.0),
+                g_model.size() + egui::vec2(lead + 6.0, 4.0),
             );
             let resp = ui
                 .interact(r, ui.id().with("status_model"), Sense::click())
@@ -189,8 +192,9 @@ impl YaatApp {
             if resp.hovered() {
                 painter.rect_filled(r, Rounding::same(5.0), Color32::from_rgb(36, 40, 50));
             }
+            icons::paint(painter, Icon::Diamond, Pos2::new(x + 9.0, cy), 9.0, DOT);
             painter.add(Shape::galley(
-                Pos2::new(x, cy - g_model.size().y / 2.0),
+                Pos2::new(x + lead, cy - g_model.size().y / 2.0),
                 g_model.clone(),
                 Color32::WHITE,
             ));
@@ -199,7 +203,7 @@ impl YaatApp {
                     .borrow_mut()
                     .push(BlockAction::OpenSettings);
             }
-            x += g_model.size().x + gap;
+            x += g_model.size().x + lead + 6.0 + gap;
         }
         // Aviso (si hay) en lugar del hint.
         if let Some(g) = g_toast {
@@ -389,9 +393,11 @@ impl YaatApp {
         // ---- en curso: tiempo transcurrido ----
         if running {
             ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                icons::icon(ui, Icon::Diamond, 11.0, DOT);
                 ui.label(
                     egui::RichText::new(format!(
-                        "◆ corriendo · {:.1}s · {}C interrumpe",
+                        "corriendo · {:.1}s · {}C interrumpe",
                         block.started.elapsed().as_secs_f64(),
                         crate::platform::MOD_LABEL
                     ))
@@ -407,28 +413,39 @@ impl YaatApp {
             ui.horizontal(|ui| {
                 // plegar / desplegar la salida
                 if !block.output.is_empty() {
-                    let arrow = if block.collapsed { "▸" } else { "▾" };
-                    let r = ui.small_button(arrow).on_hover_text(if block.collapsed {
-                        "mostrar la salida"
+                    let arrow = if block.collapsed {
+                        Icon::ChevronRight
                     } else {
-                        "plegar la salida"
-                    });
+                        Icon::ChevronDown
+                    };
+                    let r = icons::icon_button(ui, arrow, DEFAULT_FG).on_hover_text(
+                        if block.collapsed {
+                            "mostrar la salida"
+                        } else {
+                            "plegar la salida"
+                        },
+                    );
                     if r.clicked() {
                         self.block_actions
                             .borrow_mut()
                             .push(BlockAction::ToggleCollapse(block.id));
                     }
                 }
-                let (color, label) = if exit == 0 {
-                    (EXIT_OK, format!("✓ 0 · {}", block.cwd))
+                let (color, mark, label) = if exit == 0 {
+                    (EXIT_OK, Icon::Check, format!("0 · {}", block.cwd))
                 } else {
-                    (EXIT_ERR, format!("✗ {} · {}", exit, block.cwd))
+                    (EXIT_ERR, Icon::Cross, format!("{} · {}", exit, block.cwd))
                 };
-                let label = if block.agent {
-                    format!("agente · {label}")
-                } else {
-                    label
-                };
+                if block.agent {
+                    ui.label(
+                        egui::RichText::new("agente ·")
+                            .monospace()
+                            .size(11.0)
+                            .color(DOT),
+                    );
+                }
+                ui.spacing_mut().item_spacing.x = 4.0;
+                icons::icon(ui, mark, 12.0, color);
                 ui.label(
                     egui::RichText::new(label)
                         .monospace()
@@ -461,8 +478,9 @@ impl YaatApp {
                 }
                 if exit != 0 && !cmd.is_empty() {
                     let fix = ui
-                        .small_button(egui::RichText::new("◆ arreglar con IA").color(DOT))
+                        .small_button(egui::RichText::new("     arreglar con IA").color(DOT))
                         .on_hover_text("La IA propone el comando corregido (tú confirmas)");
+                    icons::paint_leading(ui, fix.rect, Icon::Diamond, 10.0, DOT);
                     if fix.clicked() {
                         let out = block_text(&block.output);
                         let mut tail: Vec<&str> = out.lines().rev().take(25).collect();

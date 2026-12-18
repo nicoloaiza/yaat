@@ -14,6 +14,7 @@
 //! - `selection.rs`: selección y copiado.
 
 mod ai_ui;
+mod icons;
 mod input;
 mod render;
 mod selection;

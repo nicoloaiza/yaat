@@ -229,12 +229,12 @@ impl Terminal {
         b.agent = true;
         b.exit = Some(rec.exit);
         b.duration = Some(rec.duration);
-        // cabecera: "◆ comando" (el rombo en ámbar)
+        // cabecera: "» comando" (el » en ámbar; Hack trae este carácter)
         b.prompt.set_style(Style {
             fg: Some(eframe::egui::Color32::from_rgb(250, 190, 80)),
             ..Style::default()
         });
-        for ch in "◆ ".chars() {
+        for ch in "» ".chars() {
             b.prompt.print(ch);
         }
         b.prompt.set_style(Style::default());

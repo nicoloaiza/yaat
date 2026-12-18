@@ -41,7 +41,7 @@ impl YaatApp {
         if busy && !confirmed {
             self.confirm_close = Some((i, now));
             self.show_toast(format!(
-                "Esa pestaña tiene algo corriendo: ciérrala otra vez ({}W o ✕) para confirmar",
+                "Esa pestaña tiene algo corriendo: ciérrala otra vez ({}W o la X de la pestaña) para confirmar",
                 crate::platform::MOD_LABEL
             ));
             return;

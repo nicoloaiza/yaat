@@ -3,6 +3,7 @@
 use eframe::egui::{self, Color32, FontId, Pos2, Sense, Shape};
 use std::sync::mpsc::channel;
 
+use super::icons::{self, Icon};
 use super::{paint_diamond, AiFlow, AiPending, YaatApp, DOT, EXIT_ERR, EXIT_OK};
 use crate::agent;
 
@@ -204,11 +205,18 @@ impl YaatApp {
                     );
                     let ge = ui.ctx().fonts(|f| {
                         f.layout_no_wrap(
-                            format!("→ {explanation}"),
+                            format!("   {explanation}"),
                             FontId::proportional(11.0),
                             Color32::from_gray(140),
                         )
                     });
+                    icons::paint(
+                        ui.painter(),
+                        Icon::ChevronRight,
+                        Pos2::new(rect2.min.x + 18.0, rect2.center().y),
+                        9.0,
+                        Color32::from_gray(140),
+                    );
                     ui.painter().add(Shape::galley(
                         Pos2::new(rect2.min.x + 14.0, rect2.center().y - ge.size().y / 2.0),
                         ge,
@@ -278,18 +286,28 @@ impl YaatApp {
         for step in steps.iter().rev().take(10).collect::<Vec<_>>().iter().rev() {
             let (rect, _) =
                 ui.allocate_exact_size(egui::vec2(ui.available_width(), 15.0), Sense::hover());
-            let g = ui.ctx().fonts(|f| {
-                f.layout_no_wrap(
-                    format!("  · {step}"),
-                    small.clone(),
-                    Color32::from_gray(130),
-                )
-            });
+            // "◆ …" = resultado final: rombo dibujado (la fuente no lo trae)
+            let (text, final_step) = match step.strip_prefix("◆ ") {
+                Some(rest) => (format!("     {rest}"), true),
+                None => (format!("  · {step}"), false),
+            };
+            let g = ui
+                .ctx()
+                .fonts(|f| f.layout_no_wrap(text, small.clone(), Color32::from_gray(130)));
             ui.painter().add(Shape::galley(
                 Pos2::new(rect.min.x, rect.center().y - g.size().y / 2.0),
                 g,
                 Color32::WHITE,
             ));
+            if final_step {
+                icons::paint(
+                    ui.painter(),
+                    Icon::Diamond,
+                    Pos2::new(rect.min.x + 10.0, rect.center().y),
+                    8.0,
+                    DOT,
+                );
+            }
         }
         let (rect, _) =
             ui.allocate_exact_size(egui::vec2(ui.available_width(), 22.0), Sense::hover());
