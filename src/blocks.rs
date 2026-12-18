@@ -153,7 +153,11 @@ impl Terminal {
                 let from = if y == y0 { x0 } else { 0 };
                 // en la línea del cursor, cortar en el cursor: así las
                 // sugerencias grises de zsh-autosuggestions no se cuelan
-                let to = if y == screen.cy { screen.cx.min(line.len()) } else { line.len() };
+                let to = if y == screen.cy {
+                    screen.cx.min(line.len())
+                } else {
+                    line.len()
+                };
                 if from < to {
                     out.extend(
                         line[from..to]
@@ -429,7 +433,10 @@ mod tests {
     #[test]
     fn marca_b_delimita_el_input_con_cualquier_prompt() {
         let mut t = Terminal::new(80, 24);
-        feed(&mut t, b"\x1b]133;A\x07~/proyecto on main \xe2\x9d\xaf \x1b]133;B\x07git status");
+        feed(
+            &mut t,
+            b"\x1b]133;A\x07~/proyecto on main \xe2\x9d\xaf \x1b]133;B\x07git status",
+        );
         assert_eq!(t.current_input().as_deref(), Some("git status"));
         feed(&mut t, b"\r\n\x1b]133;C\x07salida\r\n\x1b]133;D;0\x07");
         assert_eq!(t.blocks.last().unwrap().command_text(), "git status");
@@ -439,7 +446,10 @@ mod tests {
     #[test]
     fn pantalla_alternativa_entra_y_sale() {
         let mut t = Terminal::new(20, 5);
-        feed(&mut t, b"\x1b]133;A\x07> \x1b]133;C\x07\x1b[?1049h\x1b[2;3Hvim");
+        feed(
+            &mut t,
+            b"\x1b]133;A\x07> \x1b]133;C\x07\x1b[?1049h\x1b[2;3Hvim",
+        );
         assert!(t.alt.is_some());
         assert_eq!(t.alt.as_ref().unwrap().text_from(1, 0).trim(), "vim");
         feed(&mut t, b"\x1b[?1049l");
@@ -471,6 +481,9 @@ mod tests {
 
     #[test]
     fn osc7_decodifica() {
-        assert_eq!(percent_decode("/Users/nico/Mis%20Docs"), "/Users/nico/Mis Docs");
+        assert_eq!(
+            percent_decode("/Users/nico/Mis%20Docs"),
+            "/Users/nico/Mis Docs"
+        );
     }
 }

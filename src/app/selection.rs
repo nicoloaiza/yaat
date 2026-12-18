@@ -5,7 +5,6 @@ use eframe::egui::{self, Rect};
 use super::YaatApp;
 use crate::term::WIDE_TAIL;
 
-
 /// Punto de selección: línea (índice global) + columna.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct SelPt {
@@ -130,8 +129,14 @@ impl YaatApp {
                     // triple clic: línea completa (sin el prompt "> ")
                     let (s, e) = line_span_for_copy(&chars);
                     (
-                        SelPt { line: pt.line, col: s },
-                        SelPt { line: pt.line, col: e },
+                        SelPt {
+                            line: pt.line,
+                            col: s,
+                        },
+                        SelPt {
+                            line: pt.line,
+                            col: e,
+                        },
                         SelGranularity::Lines,
                     )
                 } else if self.click_count == 2 {
@@ -139,8 +144,14 @@ impl YaatApp {
                         // ⇧ doble clic: la palabra bajo el cursor
                         let (s, e) = word_span(&chars, pt.col);
                         (
-                            SelPt { line: pt.line, col: s },
-                            SelPt { line: pt.line, col: e },
+                            SelPt {
+                                line: pt.line,
+                                col: s,
+                            },
+                            SelPt {
+                                line: pt.line,
+                                col: e,
+                            },
                             SelGranularity::Words,
                         )
                     } else {

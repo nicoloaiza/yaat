@@ -33,7 +33,9 @@ impl YaatApp {
     /// en el buffer del shell. Los saltos de línea se aplanan: en el PTY un
     /// \n EJECUTA lo que va antes.
     pub(super) fn run_ai_suggestion(&mut self, idx: usize, cmd: &str, run: bool) {
-        let Some(s) = self.sessions.get_mut(idx) else { return };
+        let Some(s) = self.sessions.get_mut(idx) else {
+            return;
+        };
         let flat: String = cmd
             .chars()
             .map(|c| if c.is_control() { ' ' } else { c })
@@ -115,7 +117,9 @@ impl YaatApp {
     /// Esc con el agente ocupado: deniega el comando pendiente o, si no hay,
     /// aborta la misión (y mata el comando en curso).
     pub(super) fn cancel_agent(&mut self) {
-        let Some(a) = self.sessions[self.active].agent.as_mut() else { return };
+        let Some(a) = self.sessions[self.active].agent.as_mut() else {
+            return;
+        };
         if a.pending_approve.is_some() {
             self.deny_agent_cmd();
         } else if !a.done {
@@ -146,7 +150,9 @@ impl YaatApp {
             Error(String),
         }
         let data = {
-            let Some(s) = self.sessions.get(self.active) else { return };
+            let Some(s) = self.sessions.get(self.active) else {
+                return;
+            };
             match s.ai.as_ref() {
                 Some(ai) => match &ai.flow {
                     AiFlow::Waiting => P::Waiting(ai.query.clone()),
@@ -182,9 +188,9 @@ impl YaatApp {
             }
             P::Ready(cmd, explanation) => {
                 let mono = FontId::monospace(13.0);
-                let g_cmd = ui.ctx().fonts(|f| {
-                    f.layout_no_wrap(format!("confirmar: {cmd}"), mono, DOT)
-                });
+                let g_cmd = ui
+                    .ctx()
+                    .fonts(|f| f.layout_no_wrap(format!("confirmar: {cmd}"), mono, DOT));
                 painter.add(Shape::galley(
                     Pos2::new(x, cy - g_cmd.size().y / 2.0),
                     g_cmd,
@@ -212,11 +218,7 @@ impl YaatApp {
             }
             P::Error(e) => {
                 let g = ui.ctx().fonts(|f| {
-                    f.layout_no_wrap(
-                        e.to_string(),
-                        FontId::proportional(12.0),
-                        EXIT_ERR,
-                    )
+                    f.layout_no_wrap(e.to_string(), FontId::proportional(12.0), EXIT_ERR)
                 });
                 painter.add(Shape::galley(
                     Pos2::new(x, cy - g.size().y / 2.0),
@@ -254,7 +256,6 @@ impl YaatApp {
         }
     }
 
-
     /// Log del harness: pasos, confirmaciones y reporte (con botones).
     pub(super) fn render_agent_ui(&mut self, ui: &mut egui::Ui) {
         let (steps, done, pending_cmd, running) = {
@@ -265,15 +266,18 @@ impl YaatApp {
             else {
                 return;
             };
-            (a.steps.clone(), a.done, a.pending_approve.clone(), a.running.clone())
+            (
+                a.steps.clone(),
+                a.done,
+                a.pending_approve.clone(),
+                a.running.clone(),
+            )
         };
         let mono = FontId::monospace(12.0);
         let small = FontId::proportional(11.0);
         for step in steps.iter().rev().take(10).collect::<Vec<_>>().iter().rev() {
-            let (rect, _) = ui.allocate_exact_size(
-                egui::vec2(ui.available_width(), 15.0),
-                Sense::hover(),
-            );
+            let (rect, _) =
+                ui.allocate_exact_size(egui::vec2(ui.available_width(), 15.0), Sense::hover());
             let g = ui.ctx().fonts(|f| {
                 f.layout_no_wrap(
                     format!("  · {step}"),
@@ -301,12 +305,10 @@ impl YaatApp {
                 .find_map(|s| s.strip_prefix("◆ "))
                 .unwrap_or("terminado")
                 .to_string();
-            ui.ctx()
-                .fonts(|f| f.layout_no_wrap(summary, mono, EXIT_OK))
+            ui.ctx().fonts(|f| f.layout_no_wrap(summary, mono, EXIT_OK))
         } else if let Some(cmd) = &running {
-            ui.ctx().fonts(|f| {
-                f.layout_no_wrap(format!("corriendo: {cmd} · esc aborta"), small, DOT)
-            })
+            ui.ctx()
+                .fonts(|f| f.layout_no_wrap(format!("corriendo: {cmd} · esc aborta"), small, DOT))
         } else {
             ui.ctx().fonts(|f| {
                 f.layout_no_wrap(
@@ -341,7 +343,6 @@ impl YaatApp {
             });
         }
     }
-
 }
 
 /// Banner de estado cuando el modo IA está activo y no hay consulta en vuelo.

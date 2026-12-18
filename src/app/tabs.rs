@@ -7,7 +7,11 @@ use crate::term::DEFAULT_FG;
 
 impl YaatApp {
     pub(super) fn open_new_tab(&mut self) {
-        match Session::new(self.cols as u16, self.rows as u16, Self::notifier(&self.ctx)) {
+        match Session::new(
+            self.cols as u16,
+            self.rows as u16,
+            Self::notifier(&self.ctx),
+        ) {
             Ok(s) => {
                 self.sessions.push(s);
                 self.active = self.sessions.len() - 1;
@@ -84,9 +88,9 @@ impl YaatApp {
             Color32::from_gray(140)
         };
         let fid = FontId::proportional(12.0);
-        let galley = ui.ctx().fonts(|f| {
-            f.layout_no_wrap(format!(" {title} "), fid, title_color)
-        });
+        let galley = ui
+            .ctx()
+            .fonts(|f| f.layout_no_wrap(format!(" {title} "), fid, title_color));
 
         let h = 22.0;
         let pad = 7.0;

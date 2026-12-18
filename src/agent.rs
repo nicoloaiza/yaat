@@ -326,8 +326,9 @@ fn validate_finish(call: &ToolCall, state: &RunState, cwd: &str) -> Result<Strin
 fn missing_paths(evidence: &str, cwd: &str) -> Vec<String> {
     let mut missing = Vec::new();
     for tok in evidence.split_whitespace() {
-        let t = tok
-            .trim_matches(|c: char| !c.is_alphanumeric() && c != '/' && c != '.' && c != '-' && c != '_');
+        let t = tok.trim_matches(|c: char| {
+            !c.is_alphanumeric() && c != '/' && c != '.' && c != '-' && c != '_'
+        });
         if t.chars().count() < 3 || t.starts_with("http") {
             continue;
         }
@@ -356,7 +357,6 @@ fn missing_paths(evidence: &str, cwd: &str) -> Vec<String> {
     }
     missing
 }
-
 
 /// Resultado de una herramienta: texto para el modelo + exit si fue un comando.
 struct Outcome {
@@ -458,7 +458,10 @@ fn handle_call(
                 exit: Some(exit),
             })
         }
-        _ => Ok(Outcome::text(format!("herramienta desconocida: {}", call.name))),
+        _ => Ok(Outcome::text(format!(
+            "herramienta desconocida: {}",
+            call.name
+        ))),
     }
 }
 
@@ -867,13 +870,22 @@ mod tests {
 
     #[test]
     fn strip_ansi_quita_colores_y_osc() {
-        assert_eq!(strip_ansi("\x1b[1;31mrojo\x1b[0m\x1b]0;titulo\x07 ok\r"), "rojo ok");
+        assert_eq!(
+            strip_ansi("\x1b[1;31mrojo\x1b[0m\x1b]0;titulo\x07 ok\r"),
+            "rojo ok"
+        );
     }
 
     #[test]
     fn rutas_relativas_al_cwd_del_agente() {
-        assert_eq!(resolve("/tmp/proy", "src/a.rs"), PathBuf::from("/tmp/proy/src/a.rs"));
-        assert_eq!(resolve("/tmp/proy", "/etc/hosts"), PathBuf::from("/etc/hosts"));
+        assert_eq!(
+            resolve("/tmp/proy", "src/a.rs"),
+            PathBuf::from("/tmp/proy/src/a.rs")
+        );
+        assert_eq!(
+            resolve("/tmp/proy", "/etc/hosts"),
+            PathBuf::from("/etc/hosts")
+        );
     }
 
     #[test]
@@ -888,9 +900,14 @@ mod tests {
             return; // sin zsh en esta máquina
         }
         let (_tx, rx) = channel();
-        let r = run_shell("cd /tmp && echo hola; exit 3", "/", Duration::from_secs(20), &rx)
-            .ok()
-            .unwrap();
+        let r = run_shell(
+            "cd /tmp && echo hola; exit 3",
+            "/",
+            Duration::from_secs(20),
+            &rx,
+        )
+        .ok()
+        .unwrap();
         assert_eq!(r.exit, 3);
         assert!(r.output.contains("hola"));
         let tmp = std::fs::canonicalize("/tmp").unwrap();
@@ -904,7 +921,9 @@ mod tests {
             return;
         }
         let (_tx, rx) = channel();
-        let r = run_shell("sleep 30", "/", Duration::from_millis(300), &rx).ok().unwrap();
+        let r = run_shell("sleep 30", "/", Duration::from_millis(300), &rx)
+            .ok()
+            .unwrap();
         assert!(r.timed_out);
         assert_eq!(r.exit, 124);
     }

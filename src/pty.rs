@@ -61,7 +61,12 @@ pub fn zsh_path() -> String {
             return sh;
         }
     }
-    for p in ["/bin/zsh", "/usr/bin/zsh", "/opt/homebrew/bin/zsh", "/usr/local/bin/zsh"] {
+    for p in [
+        "/bin/zsh",
+        "/usr/bin/zsh",
+        "/opt/homebrew/bin/zsh",
+        "/usr/local/bin/zsh",
+    ] {
         if Path::new(p).exists() {
             return p.to_string();
         }

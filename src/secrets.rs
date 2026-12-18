@@ -53,8 +53,21 @@ pub fn is_sensitive_path(path: &Path) -> bool {
 
 /// Prefijos de tokens conocidos (API keys, PATs…).
 const TOKEN_PREFIXES: &[&str] = &[
-    "sk-ant-", "sk-or-", "sk-proj-", "sk-", "ghp_", "gho_", "ghu_", "ghs_", "github_pat_",
-    "glpat-", "xoxb-", "xoxp-", "AKIA", "AIza", "hf_",
+    "sk-ant-",
+    "sk-or-",
+    "sk-proj-",
+    "sk-",
+    "ghp_",
+    "gho_",
+    "ghu_",
+    "ghs_",
+    "github_pat_",
+    "glpat-",
+    "xoxb-",
+    "xoxp-",
+    "AKIA",
+    "AIza",
+    "hf_",
 ];
 
 /// Reemplaza secretos por `[REDACTADO]`: bloques PEM de llaves privadas,

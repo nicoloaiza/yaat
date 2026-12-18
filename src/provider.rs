@@ -113,7 +113,9 @@ pub fn chat_with(
 
 /// Diagnóstico: append de cada fallo en ~/.config/yaat/log
 fn log_error(provider: &str, model: &str, err: &str) {
-    let Ok(dir) = config::ensure_dir() else { return };
+    let Ok(dir) = config::ensure_dir() else {
+        return;
+    };
     let line = format!("ERROR {provider}/{model}: {err}\n");
     use std::io::Write;
     if let Ok(mut f) = std::fs::OpenOptions::new()
@@ -134,7 +136,12 @@ fn retryable(code: u16) -> bool {
 
 /// POST JSON con reintentos (3, backoff 1s/2s/4s o lo que diga Retry-After,
 /// máx. 30 s) y el cuerpo del error en el mensaje.
-fn post_json(url: &str, headers: &[(&str, String)], body: &Value, timeout: Duration) -> Result<Value, String> {
+fn post_json(
+    url: &str,
+    headers: &[(&str, String)],
+    body: &Value,
+    timeout: Duration,
+) -> Result<Value, String> {
     let mut attempt = 0u32;
     loop {
         let mut req = ureq::post(url).timeout(timeout);
@@ -309,7 +316,6 @@ pub fn nl_to_command(prompt: &str, cwd: &str) -> Result<(String, String), String
     }
 }
 
-
 // ---------------------------------------------------------------- Ollama
 
 struct Ollama {
@@ -326,7 +332,9 @@ pub fn ollama_models(base: &str) -> Result<Vec<String>, String> {
     let resp = ureq::get(&format!("{base}/api/tags"))
         .timeout(Duration::from_secs(5))
         .call()
-        .map_err(|_| "No se pudo conectar con Ollama. ¿Está corriendo? (`ollama serve`)".to_string())?;
+        .map_err(|_| {
+            "No se pudo conectar con Ollama. ¿Está corriendo? (`ollama serve`)".to_string()
+        })?;
     let v: Value = resp
         .into_json()
         .map_err(|e| format!("respuesta inválida de Ollama: {e}"))?;
@@ -355,9 +363,12 @@ pub fn ollama_default_model(base: &str) -> Result<String, String> {
         .find_map(|pref| names.iter().find(|n| n.to_lowercase().contains(pref)))
         .or_else(|| names.first())
         .cloned()
-        .ok_or_else(|| "No hay modelos instalados en Ollama (prueba `ollama pull qwen2.5-coder`)".to_string())?;
+        .ok_or_else(|| {
+            "No hay modelos instalados en Ollama (prueba `ollama pull qwen2.5-coder`)".to_string()
+        })?;
     if let Ok(mut c) = OLLAMA_MODEL_CACHE.lock() {
-        c.get_or_insert_with(HashMap::new).insert(base.to_string(), pick.clone());
+        c.get_or_insert_with(HashMap::new)
+            .insert(base.to_string(), pick.clone());
     }
     Ok(pick)
 }
@@ -400,7 +411,9 @@ impl LlmProvider for Ollama {
         let mut calls = Vec::new();
         if let Some(arr) = m["tool_calls"].as_array() {
             for (i, tc) in arr.iter().enumerate() {
-                let Some(name) = tc["function"]["name"].as_str() else { continue };
+                let Some(name) = tc["function"]["name"].as_str() else {
+                    continue;
+                };
                 calls.push(ToolCall {
                     id: format!("{name}-{i}"),
                     name: name.to_string(),
@@ -440,7 +453,6 @@ fn to_ollama_msg(m: &AgentMsg) -> Value {
         }),
     }
 }
-
 
 // -------------------------------------------------- OpenAI-compatible
 // Cubre OpenAI y OpenRouter (y por ende Groq/Together/DeepSeek vía
@@ -496,7 +508,9 @@ impl LlmProvider for OpenAiCompat {
         )
         .map_err(|e| format!("fallo llamando a {}: {e}", self.label))?;
 
-        let cached = v["usage"]["prompt_tokens_details"]["cached_tokens"].as_u64().unwrap_or(0);
+        let cached = v["usage"]["prompt_tokens_details"]["cached_tokens"]
+            .as_u64()
+            .unwrap_or(0);
         let prompt = v["usage"]["prompt_tokens"].as_u64().unwrap_or(0);
         track_usage(
             Usage {
@@ -513,7 +527,9 @@ impl LlmProvider for OpenAiCompat {
         let mut calls = Vec::new();
         if let Some(arr) = m["tool_calls"].as_array() {
             for tc in arr {
-                let Some(name) = tc["function"]["name"].as_str() else { continue };
+                let Some(name) = tc["function"]["name"].as_str() else {
+                    continue;
+                };
                 calls.push(ToolCall {
                     id: tc["id"].as_str().unwrap_or_default().to_string(),
                     name: name.to_string(),
@@ -562,7 +578,6 @@ fn to_openai_msg(m: &AgentMsg) -> Value {
     }
 }
 
-
 // ---------------------------------------------------------------- Claude
 
 struct Claude {
@@ -601,7 +616,9 @@ impl LlmProvider for Claude {
             Usage {
                 input: v["usage"]["input_tokens"].as_u64().unwrap_or(0),
                 output: v["usage"]["output_tokens"].as_u64().unwrap_or(0),
-                cache_write: v["usage"]["cache_creation_input_tokens"].as_u64().unwrap_or(0),
+                cache_write: v["usage"]["cache_creation_input_tokens"]
+                    .as_u64()
+                    .unwrap_or(0),
                 cache_read: v["usage"]["cache_read_input_tokens"].as_u64().unwrap_or(0),
             },
             self.pricing,
@@ -609,7 +626,11 @@ impl LlmProvider for Claude {
 
         let mut text = String::new();
         let mut calls = Vec::new();
-        for b in v["content"].as_array().map(Vec::as_slice).unwrap_or_default() {
+        for b in v["content"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+        {
             match b["type"].as_str().unwrap_or_default() {
                 "text" => text.push_str(b["text"].as_str().unwrap_or_default()),
                 "tool_use" => calls.push(ToolCall {
@@ -733,7 +754,6 @@ fn to_claude_msg(m: &AgentMsg) -> Value {
     }
 }
 
-
 // ---------------------------------------------------------------- consumo
 
 /// Consumo acumulado de la sesión: tokens, requests y coste.
@@ -765,7 +785,10 @@ impl Pricing {
     /// inventamos un coste (los precios varían por modelo).
     fn for_config(cfg: &Config) -> Option<Pricing> {
         match (cfg.price_in, cfg.price_out, cfg.provider) {
-            (Some(i), Some(o), _) => Some(Pricing { input: i, output: o }),
+            (Some(i), Some(o), _) => Some(Pricing {
+                input: i,
+                output: o,
+            }),
             (i, o, ProviderKind::Claude) => Some(Pricing {
                 input: i.unwrap_or(3.0),
                 output: o.unwrap_or(15.0),
@@ -860,7 +883,10 @@ mod tests {
 
     #[test]
     fn coste_con_cache() {
-        let p = Pricing { input: 3.0, output: 15.0 };
+        let p = Pricing {
+            input: 3.0,
+            output: 15.0,
+        };
         let c = p.cost(Usage {
             input: 1_000_000,
             output: 0,

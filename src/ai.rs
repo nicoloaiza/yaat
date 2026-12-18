@@ -95,7 +95,8 @@ pub fn is_read_only(cmd: &str) -> bool {
     //  !              -> expansión de historial
     if c.contains("$(")
         || c.contains("${")
-        || c.chars().any(|ch| matches!(ch, '`' | '(' | ')' | '{' | '}' | '\\' | '!'))
+        || c.chars()
+            .any(|ch| matches!(ch, '`' | '(' | ')' | '{' | '}' | '\\' | '!'))
     {
         return false;
     }
@@ -117,8 +118,7 @@ pub fn is_read_only(cmd: &str) -> bool {
         return false;
     }
     // Cada parte del pipeline / cadena (|, ;, &&, ||, &) debe ser read-only.
-    c.split(['|', ';', '&'])
-        .all(segment_read_only)
+    c.split(['|', ';', '&']).all(segment_read_only)
 }
 
 /// ¿Alguna redirección del comando escribe en un archivo real?
@@ -151,7 +151,10 @@ fn segment_read_only(seg: &str) -> bool {
     let words: Vec<&str> = seg.split_whitespace().collect();
     // Asignaciones de entorno (FOO=bar cmd …): PAGER=, GIT_*=, LD_PRELOAD=…
     // pueden cambiar qué se ejecuta. Fail closed.
-    if words.first().is_some_and(|w| w.contains('=') && !w.starts_with('-')) {
+    if words
+        .first()
+        .is_some_and(|w| w.contains('=') && !w.starts_with('-'))
+    {
         return false;
     }
     let Some(&first) = words.first() else {
@@ -166,9 +169,7 @@ fn segment_read_only(seg: &str) -> bool {
                     a == n || a.starts_with(&format!("{n}="))
                 } else if n.len() == 2 {
                     // corta: -o, o agrupada con otras (-xo) o pegada (-ofile)
-                    a.starts_with('-')
-                        && !a.starts_with("--")
-                        && a[1..].contains(&n[1..])
+                    a.starts_with('-') && !a.starts_with("--") && a[1..].contains(&n[1..])
                 } else {
                     a.starts_with(n)
                 }
@@ -180,11 +181,10 @@ fn segment_read_only(seg: &str) -> bool {
     match first {
         // Inspección pura. Fuera: printenv/env (vuelcan API keys), paginadores
         // y cualquier cosa que abra pantallas.
-        "ls" | "cat" | "pwd" | "echo" | "date" | "whoami" | "id" | "groups"
-        | "hostname" | "uname" | "uptime" | "wc" | "uniq" | "cut" | "column"
-        | "jq" | "exa" | "eza" | "file" | "stat" | "du" | "df" | "ps" | "grep"
-        | "egrep" | "fgrep" | "seq" | "true" | "lsof" | "sw_vers" | "arch"
-        | "basename" | "dirname" | "realpath" | "which" => true,
+        "ls" | "cat" | "pwd" | "echo" | "date" | "whoami" | "id" | "groups" | "hostname"
+        | "uname" | "uptime" | "wc" | "uniq" | "cut" | "column" | "jq" | "exa" | "eza" | "file"
+        | "stat" | "du" | "df" | "ps" | "grep" | "egrep" | "fgrep" | "seq" | "true" | "lsof"
+        | "sw_vers" | "arch" | "basename" | "dirname" | "realpath" | "which" => true,
         "head" => true,
         // -f/-F/--follow no terminan nunca
         "tail" => !has(&["-f", "-F", "--follow", "--retry"]),
@@ -211,9 +211,9 @@ fn segment_read_only(seg: &str) -> bool {
                 return false;
             }
             let rest = &args[1.min(args.len())..];
-            let rest_has_output = rest
-                .iter()
-                .any(|a| *a == "--output" || a.starts_with("--output=") || a.starts_with("--ext-diff"));
+            let rest_has_output = rest.iter().any(|a| {
+                *a == "--output" || a.starts_with("--output=") || a.starts_with("--ext-diff")
+            });
             match sub {
                 "status" | "log" | "diff" | "show" | "blame" | "shortlog" | "describe"
                 | "ls-files" | "rev-parse" => !rest_has_output,
@@ -221,8 +221,14 @@ fn segment_read_only(seg: &str) -> bool {
                 "branch" => rest.iter().all(|a| {
                     matches!(
                         *a,
-                        "-a" | "-r" | "-v" | "-vv" | "--all" | "--remotes" | "--list"
-                            | "--show-current" | "--verbose"
+                        "-a" | "-r"
+                            | "-v"
+                            | "-vv"
+                            | "--all"
+                            | "--remotes"
+                            | "--list"
+                            | "--show-current"
+                            | "--verbose"
                     )
                 }),
                 "remote" => rest.is_empty() || rest == ["-v"],
@@ -232,8 +238,7 @@ fn segment_read_only(seg: &str) -> bool {
         }
         "docker" => {
             let follow = has(&["-f", "--follow"]);
-            matches!(sub, "ps" | "images" | "inspect" | "version")
-                || (sub == "logs" && !follow)
+            matches!(sub, "ps" | "images" | "inspect" | "version") || (sub == "logs" && !follow)
         }
         "kubectl" => {
             let follow = has(&["-f", "--follow", "-w", "--watch"]);

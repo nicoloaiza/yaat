@@ -336,7 +336,8 @@ pub fn save(new: Config) -> Result<String, String> {
             }
         }
     }
-    write_file(&new.to_map(keys_in_file)).map_err(|e| format!("no se pudo escribir el archivo: {e}"))?;
+    write_file(&new.to_map(keys_in_file))
+        .map_err(|e| format!("no se pudo escribir el archivo: {e}"))?;
     if let Ok(mut c) = cell().write() {
         *c = new;
     }
@@ -362,7 +363,8 @@ pub fn ensure_dir() -> std::io::Result<PathBuf> {
 fn write_file(map: &BTreeMap<String, String>) -> std::io::Result<()> {
     let dir = ensure_dir()?;
     let path = dir.join("env");
-    let mut out = String::from("# Config de yaat — generado desde la ventana de configuración (⌘,)\n");
+    let mut out =
+        String::from("# Config de yaat — generado desde la ventana de configuración (⌘,)\n");
     for (k, v) in map {
         out.push_str(&format!("{k}={v}\n"));
     }
@@ -475,7 +477,8 @@ mod tests {
 
     #[test]
     fn parsea_archivo_con_comillas_y_export() {
-        let m = parse_env_text("# c\nexport YAAT_PROVIDER=\"claude\"\nANTHROPIC_API_KEY='abc'\n\nX=1");
+        let m =
+            parse_env_text("# c\nexport YAAT_PROVIDER=\"claude\"\nANTHROPIC_API_KEY='abc'\n\nX=1");
         assert_eq!(m["YAAT_PROVIDER"], "claude");
         assert_eq!(m["ANTHROPIC_API_KEY"], "abc");
         assert_eq!(m["X"], "1");

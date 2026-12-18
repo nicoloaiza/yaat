@@ -5,8 +5,7 @@ use eframe::egui::{self, Color32, FontId, Pos2, Rect, Rounding, Sense, Shape};
 
 use super::selection::{sel_normalized, HitLine};
 use super::{
-    block_text, paint_diamond, YaatApp, DOT, EXIT_ERR, EXIT_OK, H_CHROME, PILL_BG, STATUS_H,
-    TABS_H,
+    block_text, paint_diamond, YaatApp, DOT, EXIT_ERR, EXIT_OK, H_CHROME, PILL_BG, STATUS_H, TABS_H,
 };
 use crate::blocks::Block;
 use crate::term::{runs, Screen, DEFAULT_FG};
@@ -28,8 +27,8 @@ impl YaatApp {
         // descontar márgenes y barra de scroll: antes se calculaban columnas
         // de más y las líneas largas se cortaban mal
         let cols = (((screen.width() - H_CHROME) / self.cell_w).floor() as usize).max(20);
-        let rows = (((screen.height() - TABS_H - STATUS_H - 12.0) / self.line_h).floor() as usize)
-            .max(5);
+        let rows =
+            (((screen.height() - TABS_H - STATUS_H - 12.0) / self.line_h).floor() as usize).max(5);
         if cols != self.cols || rows != self.rows {
             self.cols = cols;
             self.rows = rows;
@@ -60,7 +59,10 @@ impl YaatApp {
             .rev()
             .find_map(|b| {
                 b.exit.map(|e| {
-                    let dur = b.duration.map(|d| format!(" · {:.1}s", d)).unwrap_or_default();
+                    let dur = b
+                        .duration
+                        .map(|d| format!(" · {:.1}s", d))
+                        .unwrap_or_default();
                     if e == 0 {
                         (format!("exit 0{dur}"), EXIT_OK)
                     } else {
@@ -78,9 +80,9 @@ impl YaatApp {
         let g_cwd = ui
             .ctx()
             .fonts(|f| f.layout_no_wrap(format!(" {cwd} "), fid_main, DEFAULT_FG));
-        let g_exit =
-            ui.ctx()
-                .fonts(|f| f.layout_no_wrap(format!(" {exit_txt} "), fid_small.clone(), exit_color));
+        let g_exit = ui
+            .ctx()
+            .fonts(|f| f.layout_no_wrap(format!(" {exit_txt} "), fid_small.clone(), exit_color));
         let g_dims = ui.ctx().fonts(|f| {
             f.layout_no_wrap(
                 format!(" {}×{} ", self.cols, self.rows),
@@ -244,7 +246,8 @@ impl YaatApp {
         }
         // olvidar alturas de bloques que ya no existen
         if s.heights.len() > s.term.blocks.len() * 2 + 16 {
-            let alive: std::collections::HashSet<u64> = s.term.blocks.iter().map(|b| b.id).collect();
+            let alive: std::collections::HashSet<u64> =
+                s.term.blocks.iter().map(|b| b.id).collect();
             s.heights.retain(|id, _| alive.contains(id));
         }
     }
@@ -266,10 +269,19 @@ impl YaatApp {
         *self.hit_counter.borrow_mut() = 0;
         *self.group_counter.borrow_mut() = 0;
         let session = &self.sessions[self.active];
-        let Some(alt) = session.term.alt.as_ref() else { return };
+        let Some(alt) = session.term.alt.as_ref() else {
+            return;
+        };
         let show_cursor = session.term.cursor_visible;
         let group = self.next_group_id();
-        self.render_screen(ui, alt, show_cursor, Color32::from_white_alpha(140), group, None);
+        self.render_screen(
+            ui,
+            alt,
+            show_cursor,
+            Color32::from_white_alpha(140),
+            group,
+            None,
+        );
     }
 
     fn render_block(
@@ -315,7 +327,11 @@ impl YaatApp {
                 } else {
                     (EXIT_ERR, format!("✗ {} · {}", exit, block.cwd))
                 };
-                let label = if block.agent { format!("agente · {label}") } else { label };
+                let label = if block.agent {
+                    format!("agente · {label}")
+                } else {
+                    label
+                };
                 ui.label(
                     egui::RichText::new(label)
                         .monospace()
@@ -380,9 +396,9 @@ impl YaatApp {
                     );
                     painter.rect_filled(bg_rect, 0.0, bg);
                 }
-                let galley = ui.ctx().fonts(|f| {
-                    f.layout_no_wrap(run.text.clone(), self.font_id.clone(), run.fg)
-                });
+                let galley = ui
+                    .ctx()
+                    .fonts(|f| f.layout_no_wrap(run.text.clone(), self.font_id.clone(), run.fg));
                 let w = galley.size().x;
                 painter.add(Shape::galley(
                     Pos2::new(x, rect.min.y),

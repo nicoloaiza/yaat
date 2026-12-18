@@ -177,8 +177,8 @@ pub struct YaatApp {
 impl YaatApp {
     pub fn new(cc: &CreationContext) -> Self {
         let ctx = cc.egui_ctx.clone();
-        let first = Session::new(100, 30, Self::notifier(&ctx))
-            .expect("no se pudo lanzar zsh en el PTY");
+        let first =
+            Session::new(100, 30, Self::notifier(&ctx)).expect("no se pudo lanzar zsh en el PTY");
         Self {
             ctx,
             sessions: vec![first],
@@ -339,7 +339,11 @@ impl eframe::App for YaatApp {
             .show(ctx, |ui| self.render_status(ui));
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::default().fill(WINDOW_BG).inner_margin(egui::Margin::same(6.0)))
+            .frame(
+                egui::Frame::default()
+                    .fill(WINDOW_BG)
+                    .inner_margin(egui::Margin::same(6.0)),
+            )
             .show(ctx, |ui| {
                 if self.sessions[self.active].term.alt.is_some() {
                     self.render_alt_screen(ui);

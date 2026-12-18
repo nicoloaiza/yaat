@@ -106,7 +106,9 @@ impl Screen {
 
     /// ¿La pantalla no tiene contenido visible?
     pub fn is_empty(&self) -> bool {
-        self.lines.iter().all(|l| l.iter().all(|c| c.ch == ' ' || c.ch == WIDE_TAIL))
+        self.lines
+            .iter()
+            .all(|l| l.iter().all(|c| c.ch == ' ' || c.ch == WIDE_TAIL))
     }
 
     /// Cambia el tamaño (en grid ajusta filas; en bloque solo columnas).
@@ -703,7 +705,9 @@ mod tests {
     }
 
     fn text(s: &Screen) -> Vec<String> {
-        (0..s.lines.len()).map(|y| s.text_from(y, 0).trim_end().to_string()).collect()
+        (0..s.lines.len())
+            .map(|y| s.text_from(y, 0).trim_end().to_string())
+            .collect()
     }
 
     #[test]

@@ -226,7 +226,13 @@ impl YaatApp {
             }
             let res = config::save(draft);
             self.settings.status = Some(match res {
-                Ok(msg) => (true, format!("{msg} — proveedor activo: {}", config::get().provider.label())),
+                Ok(msg) => (
+                    true,
+                    format!(
+                        "{msg} — proveedor activo: {}",
+                        config::get().provider.label()
+                    ),
+                ),
                 Err(e) => (false, e),
             });
         }
