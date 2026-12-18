@@ -287,6 +287,10 @@ impl Terminal {
             }
             b'C' => {
                 self.phase = Phase::Output;
+                // la duración mide el comando, no el rato que pasaste escribiendo
+                if let Some(b) = self.blocks.last_mut() {
+                    b.started = Instant::now();
+                }
             }
             b'D' => {
                 let exit = exit_raw
