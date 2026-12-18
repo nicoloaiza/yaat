@@ -496,7 +496,10 @@ mod tests {
     #[test]
     fn el_rprompt_no_entra_en_el_comando() {
         let mut t = Terminal::new(60, 24);
-        feed(&mut t, b"\x1b]133;A\x07~ \x1b]133;B\x07ls -la                        \xe2\x9c\x94 10:32");
+        feed(
+            &mut t,
+            b"\x1b]133;A\x07~ \x1b]133;B\x07ls -la                        \xe2\x9c\x94 10:32",
+        );
         feed(&mut t, b"\r\n\x1b]133;C\x07\x1b]133;D;0\x07");
         assert_eq!(t.blocks.last().unwrap().command_text(), "ls -la");
     }
