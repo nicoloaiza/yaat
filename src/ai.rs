@@ -2,45 +2,6 @@
 //! La generación vive en `provider` (multi-proveedor); aquí queda la
 //! política (read-only) y la extracción de comandos.
 
-use std::time::Duration;
-
-/// Elige modelo: YAAT_MODEL > preferencia (qwen/cod/llama…) > el primero instalado.
-pub fn pick_model() -> Result<String, String> {
-    if let Ok(m) = std::env::var("YAAT_MODEL") {
-        if !m.is_empty() {
-            return Ok(m);
-        }
-    }
-
-    let resp = ureq::get(format!("{}/api/tags", crate::config::ollama_base()).as_str())
-        .timeout(Duration::from_secs(5))
-        .call()
-        .map_err(|_| "No se pudo conectar con Ollama. ¿Está corriendo? (`ollama serve`)".to_string())?;
-
-    let v: serde_json::Value = resp
-        .into_json()
-        .map_err(|e| format!("respuesta inválida de Ollama: {e}"))?;
-
-    let names: Vec<String> = v["models"]
-        .as_array()
-        .map(|a| {
-            a.iter()
-                .filter_map(|m| m["name"].as_str().map(String::from))
-                .collect()
-        })
-        .unwrap_or_default();
-
-    for pref in ["qwen", "cod", "llama", "mistral", "gemma", "deepseek"] {
-        if let Some(n) = names.iter().find(|n| n.to_lowercase().contains(pref)) {
-            return Ok(n.clone());
-        }
-    }
-    names
-        .first()
-        .cloned()
-        .ok_or_else(|| "No hay modelos instalados en Ollama (prueba `ollama pull qwen2.5-coder`)".into())
-}
-
 /// Limpia la salida del LLM y extrae SOLO el comando:
 /// 1) si hay un bloque ```…```, se queda con su contenido;
 /// 2) si no, corta en la primera línea que parezca prosa;
@@ -156,7 +117,7 @@ pub fn is_read_only(cmd: &str) -> bool {
         return false;
     }
     // Cada parte del pipeline / cadena (|, ;, &&, ||, &) debe ser read-only.
-    c.split(|ch| ch == '|' || ch == ';' || ch == '&')
+    c.split(['|', ';', '&'])
         .all(segment_read_only)
 }
 

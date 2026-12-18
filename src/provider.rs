@@ -1,17 +1,16 @@
-//! Proveedores de modelo para el harness: Ollama (local) y Claude (API
-//! de Anthropic). Mismo paradigma de tool-calling, formato adaptado por
-//! proveedor.
+//! Proveedores de modelo: Ollama (local), Claude (Anthropic), OpenAI y
+//! OpenRouter, detrás de un trait común. Incluye reintentos con backoff
+//! (429/5xx/529 y fallos de red), cuerpo del error en el log y prompt
+//! caching en Claude (el system y las herramientas se repiten en cada
+//! turno del agente: cachearlos abarata mucho el bucle).
 
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 use std::time::Duration;
 
-pub enum Provider {
-    Ollama,
-    Claude,
-    OpenAI,
-    OpenRouter,
-}
+use crate::config::{self, Config, ProviderKind};
 
 /// Una llamada a herramienta pedida por el modelo.
 #[derive(Clone, Debug)]
@@ -43,24 +42,139 @@ pub enum AgentMsg {
     },
 }
 
-/// ¿Qué proveedor/modelo usamos?
-/// - `YAAT_PROVIDER=claude` + `ANTHROPIC_API_KEY` -> Claude
-/// - por defecto -> Ollama local (privacidad primero)
-pub fn detect() -> (Provider, String) {
-    let provider = match std::env::var("YAAT_PROVIDER").as_deref() {
-        Ok("claude") | Ok("anthropic") => Provider::Claude,
-        Ok("openai") => Provider::OpenAI,
-        Ok("openrouter") => Provider::OpenRouter,
-        _ => Provider::Ollama,
-    };
-    let model = std::env::var("YAAT_MODEL").unwrap_or_else(|_| match provider {
-        Provider::Claude => "claude-sonnet-5-5".into(),
-        Provider::Ollama => crate::ai::pick_model().unwrap_or_else(|_| "qwen3.6".into()),
-        // sin default inventado: se configura en la ventana (⌘,)
-        Provider::OpenAI | Provider::OpenRouter => String::new(),
-    });
-    (provider, model)
+/// Un proveedor de LLM con tool-calling.
+pub trait LlmProvider: Send {
+    fn label(&self) -> &'static str;
+    fn model(&self) -> &str;
+    fn chat(&self, system: &str, messages: &[AgentMsg], tools: &Value) -> Result<ChatTurn, String>;
 }
+
+/// Construye el proveedor activo según la config.
+pub fn active() -> Box<dyn LlmProvider> {
+    from_config(&config::get())
+}
+
+pub fn from_config(cfg: &Config) -> Box<dyn LlmProvider> {
+    let pricing = Pricing::for_config(cfg);
+    match cfg.provider {
+        ProviderKind::Ollama => {
+            let model = if cfg.model_ollama.trim().is_empty() {
+                ollama_default_model(&cfg.ollama_url).unwrap_or_else(|_| "qwen3.6".into())
+            } else {
+                cfg.model_ollama.clone()
+            };
+            Box::new(Ollama {
+                base: cfg.ollama_url.clone(),
+                model,
+            })
+        }
+        ProviderKind::Claude => Box::new(Claude {
+            model: cfg.model_claude.clone(),
+            key: cfg.anthropic_key.clone(),
+            pricing,
+        }),
+        ProviderKind::OpenAI => Box::new(OpenAiCompat {
+            label: "openai",
+            endpoint: "https://api.openai.com/v1/chat/completions",
+            key_var: "OPENAI_API_KEY",
+            model: cfg.model_openai.clone(),
+            key: cfg.openai_key.clone(),
+            pricing,
+        }),
+        ProviderKind::OpenRouter => Box::new(OpenAiCompat {
+            label: "openrouter",
+            endpoint: "https://openrouter.ai/api/v1/chat/completions",
+            key_var: "OPENROUTER_API_KEY",
+            model: cfg.model_openrouter.clone(),
+            key: cfg.openrouter_key.clone(),
+            pricing,
+        }),
+    }
+}
+
+/// Un turno de chat con el proveedor activo (con log de errores en
+/// ~/.config/yaat/log para poder diagnosticar sin adivinar).
+pub fn chat(system: &str, messages: &[AgentMsg], tools: &Value) -> Result<ChatTurn, String> {
+    chat_with(active().as_ref(), system, messages, tools)
+}
+
+pub fn chat_with(
+    p: &dyn LlmProvider,
+    system: &str,
+    messages: &[AgentMsg],
+    tools: &Value,
+) -> Result<ChatTurn, String> {
+    let result = p.chat(system, messages, tools);
+    if let Err(e) = &result {
+        log_error(p.label(), p.model(), e);
+    }
+    result
+}
+
+/// Diagnóstico: append de cada fallo en ~/.config/yaat/log
+fn log_error(provider: &str, model: &str, err: &str) {
+    let Ok(dir) = config::ensure_dir() else { return };
+    let line = format!("ERROR {provider}/{model}: {err}\n");
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("log"))
+    {
+        let _ = f.write_all(line.as_bytes());
+    }
+}
+
+// ---------------------------------------------------------------- HTTP
+
+/// Códigos que merecen reintento: rate limit, sobrecarga, fallos del servidor.
+fn retryable(code: u16) -> bool {
+    matches!(code, 408 | 409 | 425 | 429 | 500 | 502 | 503 | 504 | 529)
+}
+
+/// POST JSON con reintentos (3, backoff 1s/2s/4s o lo que diga Retry-After,
+/// máx. 30 s) y el cuerpo del error en el mensaje.
+fn post_json(url: &str, headers: &[(&str, String)], body: &Value, timeout: Duration) -> Result<Value, String> {
+    let mut attempt = 0u32;
+    loop {
+        let mut req = ureq::post(url).timeout(timeout);
+        for (k, v) in headers {
+            req = req.set(k, v);
+        }
+        let wait = match req.send_json(body.clone()) {
+            Ok(resp) => {
+                return resp
+                    .into_json::<Value>()
+                    .map_err(|e| format!("respuesta inválida: {e}"))
+            }
+            Err(ureq::Error::Status(code, resp)) => {
+                let retry_after = resp
+                    .header("retry-after")
+                    .and_then(|v| v.trim().parse::<u64>().ok());
+                let mut body = resp.into_string().unwrap_or_default();
+                if body.len() > 600 {
+                    body.truncate(600);
+                    body.push('…');
+                }
+                let msg = format!("HTTP {code}: {}", body.trim());
+                if !retryable(code) || attempt >= 3 {
+                    return Err(msg);
+                }
+                retry_after.unwrap_or(1 << attempt).min(30)
+            }
+            Err(ureq::Error::Transport(t)) => {
+                if attempt >= 3 {
+                    return Err(format!("error de red: {t}"));
+                }
+                1u64 << attempt
+            }
+        };
+        std::thread::sleep(Duration::from_secs(wait));
+        attempt += 1;
+    }
+}
+
+const TIMEOUT: Duration = Duration::from_secs(180);
 
 /// Esquema de herramientas del harness (formato function/OpenAI-compatible;
 /// para Claude se convierte a input_schema).
@@ -133,53 +247,6 @@ pub fn tools_schema() -> Value {
     ])
 }
 
-/// Un turno de chat con el proveedor activo (con log de errores en
-/// ~/.config/yaat/log para poder diagnosticar sin adivinar).
-pub fn chat(system: &str, messages: &[AgentMsg], tools: &Value) -> Result<ChatTurn, String> {
-    let (provider, model) = detect();
-    let result = match provider {
-        Provider::Ollama => chat_ollama(&model, system, messages, tools),
-        Provider::Claude => chat_claude(&model, system, messages, tools),
-        Provider::OpenAI => chat_openai_compat(
-            &model,
-            "https://api.openai.com/v1/chat/completions",
-            "OPENAI_API_KEY",
-            system,
-            messages,
-            tools,
-        ),
-        Provider::OpenRouter => chat_openai_compat(
-            &model,
-            "https://openrouter.ai/api/v1/chat/completions",
-            "OPENROUTER_API_KEY",
-            system,
-            messages,
-            tools,
-        ),
-    };
-    if let Err(e) = &result {
-        let label = match provider {
-            Provider::Ollama => "ollama",
-            Provider::Claude => "claude",
-            Provider::OpenAI => "openai",
-            Provider::OpenRouter => "openrouter",
-        };
-        log_error(label, &model, e);
-    }
-    result
-}
-
-/// Diagnóstico: append de cada fallo en ~/.config/yaat/log
-fn log_error(provider: &str, model: &str, err: &str) {
-    let Ok(home) = std::env::var("HOME") else { return };
-    let path = std::path::Path::new(&home).join(".config/yaat/log");
-    let line = format!("ERROR {provider}/{model}: {err}\n");
-    use std::io::Write;
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
-        let _ = f.write_all(line.as_bytes());
-    }
-}
-
 /// One-shot NL → comando (⌘K o frase + Enter): usa el PROVEEDOR ACTIVO
 /// (Claude u Ollama según config). El comando se pide como TOOL CALL
 /// (propose_command), así llega como JSON ya parseado por la API —
@@ -242,60 +309,118 @@ pub fn nl_to_command(prompt: &str, cwd: &str) -> Result<(String, String), String
     }
 }
 
+
 // ---------------------------------------------------------------- Ollama
 
-fn chat_ollama(model: &str, system: &str, messages: &[AgentMsg], tools: &Value) -> Result<ChatTurn, String> {
-    let mut msgs = vec![json!({ "role": "system", "content": system })];
-    for m in messages {
-        msgs.push(to_ollama_msg(m));
-    }
-    let has_tools = tools.as_array().is_some_and(|a| !a.is_empty());
-    let mut body = json!({
-        "model": model,
-        "stream": false,
-        "messages": msgs,
-    });
-    if has_tools {
-        body["tools"] = tools.clone();
-    }
-    let base = crate::config::ollama_base();
-    let resp = ureq::post(format!("{base}/api/chat").as_str())
-        .timeout(Duration::from_secs(180))
-        .send_json(body)
-        .map_err(|e| format!("fallo llamando a Ollama: {e}"))?;
+struct Ollama {
+    base: String,
+    model: String,
+}
+
+/// Modelo de Ollama elegido automáticamente, cacheado por URL (antes se
+/// consultaba /api/tags en CADA turno del agente).
+static OLLAMA_MODEL_CACHE: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
+
+/// Lista los modelos instalados en Ollama.
+pub fn ollama_models(base: &str) -> Result<Vec<String>, String> {
+    let resp = ureq::get(&format!("{base}/api/tags"))
+        .timeout(Duration::from_secs(5))
+        .call()
+        .map_err(|_| "No se pudo conectar con Ollama. ¿Está corriendo? (`ollama serve`)".to_string())?;
     let v: Value = resp
         .into_json()
         .map_err(|e| format!("respuesta inválida de Ollama: {e}"))?;
+    Ok(v["models"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|m| m["name"].as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default())
+}
 
-    // consumo: tokens locales (gratis, no suman coste)
-    track_usage(
-        v["prompt_eval_count"].as_u64().unwrap_or(0),
-        v["eval_count"].as_u64().unwrap_or(0),
-        true,
-    );
-
-    let m = &v["message"];
-    let text = m["content"].as_str().unwrap_or_default().to_string();
-    let mut calls = Vec::new();
-    if let Some(arr) = m["tool_calls"].as_array() {
-        for (i, tc) in arr.iter().enumerate() {
-            let Some(name) = tc["function"]["name"].as_str() else { continue };
-            let args = &tc["function"]["arguments"];
-            let input = if args.is_object() {
-                args.clone()
-            } else if let Some(s) = args.as_str() {
-                serde_json::from_str(s).unwrap_or_else(|_| json!({}))
-            } else {
-                json!({})
-            };
-            calls.push(ToolCall {
-                id: format!("{name}-{i}"),
-                name: name.to_string(),
-                input,
-            });
-        }
+/// Preferencia (qwen/cod/llama…) > el primero instalado. Cacheado.
+pub fn ollama_default_model(base: &str) -> Result<String, String> {
+    if let Some(m) = OLLAMA_MODEL_CACHE
+        .lock()
+        .ok()
+        .and_then(|c| c.as_ref().and_then(|c| c.get(base).cloned()))
+    {
+        return Ok(m);
     }
-    Ok(ChatTurn { text, calls })
+    let names = ollama_models(base)?;
+    let pick = ["qwen", "cod", "llama", "mistral", "gemma", "deepseek"]
+        .iter()
+        .find_map(|pref| names.iter().find(|n| n.to_lowercase().contains(pref)))
+        .or_else(|| names.first())
+        .cloned()
+        .ok_or_else(|| "No hay modelos instalados en Ollama (prueba `ollama pull qwen2.5-coder`)".to_string())?;
+    if let Ok(mut c) = OLLAMA_MODEL_CACHE.lock() {
+        c.get_or_insert_with(HashMap::new).insert(base.to_string(), pick.clone());
+    }
+    Ok(pick)
+}
+
+impl LlmProvider for Ollama {
+    fn label(&self) -> &'static str {
+        "ollama"
+    }
+    fn model(&self) -> &str {
+        &self.model
+    }
+    fn chat(&self, system: &str, messages: &[AgentMsg], tools: &Value) -> Result<ChatTurn, String> {
+        let mut msgs = vec![json!({ "role": "system", "content": system })];
+        for m in messages {
+            msgs.push(to_ollama_msg(m));
+        }
+        let mut body = json!({
+            "model": self.model,
+            "stream": false,
+            "messages": msgs,
+        });
+        if tools.as_array().is_some_and(|a| !a.is_empty()) {
+            body["tools"] = tools.clone();
+        }
+        let v = post_json(&format!("{}/api/chat", self.base), &[], &body, TIMEOUT)
+            .map_err(|e| format!("fallo llamando a Ollama: {e}"))?;
+
+        // consumo: tokens locales (gratis, no suman coste)
+        track_usage(
+            Usage {
+                input: v["prompt_eval_count"].as_u64().unwrap_or(0),
+                output: v["eval_count"].as_u64().unwrap_or(0),
+                ..Usage::default()
+            },
+            None,
+        );
+
+        let m = &v["message"];
+        let text = m["content"].as_str().unwrap_or_default().to_string();
+        let mut calls = Vec::new();
+        if let Some(arr) = m["tool_calls"].as_array() {
+            for (i, tc) in arr.iter().enumerate() {
+                let Some(name) = tc["function"]["name"].as_str() else { continue };
+                calls.push(ToolCall {
+                    id: format!("{name}-{i}"),
+                    name: name.to_string(),
+                    input: parse_args(&tc["function"]["arguments"]),
+                });
+            }
+        }
+        Ok(ChatTurn { text, calls })
+    }
+}
+
+/// Argumentos de una tool call: objeto JSON o STRING con JSON (OpenAI).
+fn parse_args(args: &Value) -> Value {
+    if args.is_object() {
+        args.clone()
+    } else if let Some(s) = args.as_str() {
+        serde_json::from_str(s).unwrap_or_else(|_| json!({}))
+    } else {
+        json!({})
+    }
 }
 
 fn to_ollama_msg(m: &AgentMsg) -> Value {
@@ -316,104 +441,118 @@ fn to_ollama_msg(m: &AgentMsg) -> Value {
     }
 }
 
+
 // -------------------------------------------------- OpenAI-compatible
-// Cubre OpenAI, OpenRouter (y por ende Groq/Together/DeepSeek vía
+// Cubre OpenAI y OpenRouter (y por ende Groq/Together/DeepSeek vía
 // OpenRouter). Formato functions con tool_call_id.
 
-fn chat_openai_compat(
-    model: &str,
-    endpoint: &str,
-    key_var: &str,
-    system: &str,
-    messages: &[AgentMsg],
-    tools: &Value,
-) -> Result<ChatTurn, String> {
-    if model.trim().is_empty() {
-        return Err("falta el modelo de este proveedor: ábrelo con ⌘, \
-                    (configuración) y escribe el modelo (p. ej. gpt-… o \
-                    openrouter/…)"
-            .into());
+struct OpenAiCompat {
+    label: &'static str,
+    endpoint: &'static str,
+    key_var: &'static str,
+    model: String,
+    key: String,
+    pricing: Option<Pricing>,
+}
+
+impl LlmProvider for OpenAiCompat {
+    fn label(&self) -> &'static str {
+        self.label
     }
-    let key = std::env::var(key_var)
-        .map_err(|_| format!("falta {key_var}: ábrelo con ⌘, (configuración) y pega tu API key"))?;
-
-    let mut msgs = vec![json!({ "role": "system", "content": system })];
-    for m in messages {
-        msgs.push(to_openai_msg(m));
+    fn model(&self) -> &str {
+        &self.model
     }
-    let has_tools = tools.as_array().is_some_and(|a| !a.is_empty());
-    let mut body = json!({
-        "model": model,
-        "stream": false,
-        "messages": msgs,
-    });
-    if has_tools {
-        body["tools"] = tools.clone();
-    }
-
-    let resp = ureq::post(endpoint)
-        .set("Authorization", format!("Bearer {key}").as_str())
-        .timeout(Duration::from_secs(180))
-        .send_json(body)
-        .map_err(|e| format!("fallo llamando al proveedor: {e}"))?;
-    let v: Value = resp
-        .into_json()
-        .map_err(|e| format!("respuesta inválida del proveedor: {e}"))?;
-
-    track_usage(
-        v["usage"]["prompt_tokens"].as_u64().unwrap_or(0),
-        v["usage"]["completion_tokens"].as_u64().unwrap_or(0),
-        false,
-    );
-
-    let m = &v["choices"][0]["message"];
-    let text = m["content"].as_str().unwrap_or_default().to_string();
-    let mut calls = Vec::new();
-    if let Some(arr) = m["tool_calls"].as_array() {
-        for tc in arr {
-            let Some(name) = tc["function"]["name"].as_str() else { continue };
-            let id = tc["id"].as_str().unwrap_or_default().to_string();
-            let args = &tc["function"]["arguments"];
-            // OpenAI manda los argumentos como STRING json
-            let input = if args.is_object() {
-                args.clone()
-            } else if let Some(s) = args.as_str() {
-                serde_json::from_str(s).unwrap_or_else(|_| json!({}))
-            } else {
-                json!({})
-            };
-            calls.push(ToolCall {
-                id,
-                name: name.to_string(),
-                input,
-            });
+    fn chat(&self, system: &str, messages: &[AgentMsg], tools: &Value) -> Result<ChatTurn, String> {
+        let mod_key = crate::platform::MOD_LABEL;
+        if self.model.trim().is_empty() {
+            return Err(format!(
+                "falta el modelo de este proveedor: ábrelo con {mod_key}, \
+                 (configuración) y escribe el modelo"
+            ));
         }
+        if self.key.is_empty() {
+            return Err(format!(
+                "falta {}: ábrelo con {mod_key}, (configuración) y pega tu API key",
+                self.key_var
+            ));
+        }
+        let mut msgs = vec![json!({ "role": "system", "content": system })];
+        for m in messages {
+            msgs.push(to_openai_msg(m));
+        }
+        let mut body = json!({
+            "model": self.model,
+            "stream": false,
+            "messages": msgs,
+        });
+        if tools.as_array().is_some_and(|a| !a.is_empty()) {
+            body["tools"] = tools.clone();
+        }
+        let v = post_json(
+            self.endpoint,
+            &[("Authorization", format!("Bearer {}", self.key))],
+            &body,
+            TIMEOUT,
+        )
+        .map_err(|e| format!("fallo llamando a {}: {e}", self.label))?;
+
+        let cached = v["usage"]["prompt_tokens_details"]["cached_tokens"].as_u64().unwrap_or(0);
+        let prompt = v["usage"]["prompt_tokens"].as_u64().unwrap_or(0);
+        track_usage(
+            Usage {
+                input: prompt.saturating_sub(cached),
+                output: v["usage"]["completion_tokens"].as_u64().unwrap_or(0),
+                cache_read: cached,
+                cache_write: 0,
+            },
+            self.pricing,
+        );
+
+        let m = &v["choices"][0]["message"];
+        let text = m["content"].as_str().unwrap_or_default().to_string();
+        let mut calls = Vec::new();
+        if let Some(arr) = m["tool_calls"].as_array() {
+            for tc in arr {
+                let Some(name) = tc["function"]["name"].as_str() else { continue };
+                calls.push(ToolCall {
+                    id: tc["id"].as_str().unwrap_or_default().to_string(),
+                    name: name.to_string(),
+                    input: parse_args(&tc["function"]["arguments"]),
+                });
+            }
+        }
+        Ok(ChatTurn { text, calls })
     }
-    Ok(ChatTurn { text, calls })
 }
 
 fn to_openai_msg(m: &AgentMsg) -> Value {
     match m {
         AgentMsg::User(s) => json!({ "role": "user", "content": s }),
         AgentMsg::Assistant { text, calls } => {
-            let tcs: Vec<Value> = calls
-                .iter()
-                .map(|c| {
-                    json!({
-                        "id": c.id,
-                        "type": "function",
-                        "function": {
-                            "name": c.name,
-                            "arguments": c.input.to_string(),
-                        }
+            let mut msg = json!({ "role": "assistant" });
+            // con tool calls y sin texto, content = null; y NUNCA mandar
+            // "tool_calls": [] (la API rechaza el array vacío)
+            msg["content"] = if text.is_empty() && !calls.is_empty() {
+                Value::Null
+            } else {
+                Value::String(text.clone())
+            };
+            if !calls.is_empty() {
+                msg["tool_calls"] = calls
+                    .iter()
+                    .map(|c| {
+                        json!({
+                            "id": c.id,
+                            "type": "function",
+                            "function": {
+                                "name": c.name,
+                                "arguments": c.input.to_string(),
+                            }
+                        })
                     })
-                })
-                .collect();
-            json!({
-                "role": "assistant",
-                "content": text,
-                "tool_calls": tcs,
-            })
+                    .collect();
+            }
+            msg
         }
         AgentMsg::ToolResult { id, content, .. } => json!({
             "role": "tool",
@@ -423,12 +562,78 @@ fn to_openai_msg(m: &AgentMsg) -> Value {
     }
 }
 
+
 // ---------------------------------------------------------------- Claude
 
-fn chat_claude(model: &str, system: &str, messages: &[AgentMsg], tools: &Value) -> Result<ChatTurn, String> {
-    let key = std::env::var("ANTHROPIC_API_KEY")
-        .map_err(|_| "falta ANTHROPIC_API_KEY (export ANTHROPIC_API_KEY=… o usa YAAT_PROVIDER=ollama)".to_string())?;
+struct Claude {
+    model: String,
+    key: String,
+    pricing: Option<Pricing>,
+}
 
+impl LlmProvider for Claude {
+    fn label(&self) -> &'static str {
+        "claude"
+    }
+    fn model(&self) -> &str {
+        &self.model
+    }
+    fn chat(&self, system: &str, messages: &[AgentMsg], tools: &Value) -> Result<ChatTurn, String> {
+        if self.key.is_empty() {
+            return Err(format!(
+                "falta ANTHROPIC_API_KEY: ábrelo con {}, (configuración) y pega tu API key",
+                crate::platform::MOD_LABEL
+            ));
+        }
+        let body = claude_body(&self.model, system, messages, tools);
+        let v = post_json(
+            "https://api.anthropic.com/v1/messages",
+            &[
+                ("x-api-key", self.key.clone()),
+                ("anthropic-version", "2023-06-01".to_string()),
+            ],
+            &body,
+            TIMEOUT,
+        )
+        .map_err(|e| format!("fallo llamando a Claude: {e}"))?;
+
+        track_usage(
+            Usage {
+                input: v["usage"]["input_tokens"].as_u64().unwrap_or(0),
+                output: v["usage"]["output_tokens"].as_u64().unwrap_or(0),
+                cache_write: v["usage"]["cache_creation_input_tokens"].as_u64().unwrap_or(0),
+                cache_read: v["usage"]["cache_read_input_tokens"].as_u64().unwrap_or(0),
+            },
+            self.pricing,
+        );
+
+        let mut text = String::new();
+        let mut calls = Vec::new();
+        for b in v["content"].as_array().map(Vec::as_slice).unwrap_or_default() {
+            match b["type"].as_str().unwrap_or_default() {
+                "text" => text.push_str(b["text"].as_str().unwrap_or_default()),
+                "tool_use" => calls.push(ToolCall {
+                    id: b["id"].as_str().unwrap_or_default().to_string(),
+                    name: b["name"].as_str().unwrap_or_default().to_string(),
+                    input: b["input"].clone(),
+                }),
+                _ => {}
+            }
+        }
+        match v["stop_reason"].as_str().unwrap_or_default() {
+            "refusal" => return Err("el modelo se negó a responder (stop_reason: refusal)".into()),
+            "max_tokens" if calls.is_empty() => {
+                text.push_str("\n…(respuesta cortada por max_tokens)");
+            }
+            _ => {}
+        }
+        Ok(ChatTurn { text, calls })
+    }
+}
+
+/// Cuerpo del request a Claude, con prompt caching: system, herramientas
+/// y el último mensaje marcados como `ephemeral` (3 de los 4 breakpoints).
+fn claude_body(model: &str, system: &str, messages: &[AgentMsg], tools: &Value) -> Value {
     // Claude exige alternancia user/assistant: fusionamos tool_results
     // consecutivos en un solo mensaje user.
     let mut msgs: Vec<Value> = Vec::new();
@@ -438,24 +643,27 @@ fn chat_claude(model: &str, system: &str, messages: &[AgentMsg], tools: &Value) 
             && msgs
                 .last()
                 .and_then(|l| l["role"].as_str())
-                .map(|r| r == "user")
-                .unwrap_or(false);
+                .is_some_and(|r| r == "user");
         if both_user {
-            if let Some(last) = msgs.last_mut() {
-                if let (Some(items), Some(bucket)) =
-                    (v["content"].as_array().cloned(), last["content"].as_array_mut())
-                {
-                    for item in items {
-                        bucket.push(item);
-                    }
+            if let (Some(items), Some(last)) = (v["content"].as_array(), msgs.last_mut()) {
+                if let Some(bucket) = last["content"].as_array_mut() {
+                    bucket.extend(items.iter().cloned());
                 }
             }
         } else {
             msgs.push(v);
         }
     }
+    // cache del historial: el último bloque del último mensaje
+    if let Some(block) = msgs
+        .last_mut()
+        .and_then(|m| m["content"].as_array_mut())
+        .and_then(|c| c.last_mut())
+    {
+        block["cache_control"] = json!({ "type": "ephemeral" });
+    }
 
-    let claude_tools: Vec<Value> = tools
+    let mut claude_tools: Vec<Value> = tools
         .as_array()
         .map(|a| {
             a.iter()
@@ -469,49 +677,24 @@ fn chat_claude(model: &str, system: &str, messages: &[AgentMsg], tools: &Value) 
                 .collect()
         })
         .unwrap_or_default();
+    if let Some(last) = claude_tools.last_mut() {
+        last["cache_control"] = json!({ "type": "ephemeral" });
+    }
 
     let mut body = json!({
         "model": model,
-        "max_tokens": 4096,
-        "system": system,
+        "max_tokens": 8192,
+        "system": [ {
+            "type": "text",
+            "text": system,
+            "cache_control": { "type": "ephemeral" },
+        } ],
         "messages": msgs,
     });
     if !claude_tools.is_empty() {
         body["tools"] = Value::Array(claude_tools);
     }
-
-    let resp = ureq::post("https://api.anthropic.com/v1/messages")
-        .set("x-api-key", key.as_str())
-        .set("anthropic-version", "2023-06-01")
-        .timeout(Duration::from_secs(180))
-        .send_json(body)
-        .map_err(|e| format!("fallo llamando a Claude: {e}"))?;
-    let v: Value = resp
-        .into_json()
-        .map_err(|e| format!("respuesta inválida de Claude: {e}"))?;
-
-    // consumo: tokens de la API + coste estimado
-    track_usage(
-        v["usage"]["input_tokens"].as_u64().unwrap_or(0),
-        v["usage"]["output_tokens"].as_u64().unwrap_or(0),
-        false,
-    );
-
-    let mut text = String::new();
-    let mut calls = Vec::new();
-    let content = v["content"].as_array().cloned().unwrap_or_default();
-    for b in &content {
-        match b["type"].as_str().unwrap_or_default() {
-            "text" => text.push_str(b["text"].as_str().unwrap_or_default()),
-            "tool_use" => calls.push(ToolCall {
-                id: b["id"].as_str().unwrap_or_default().to_string(),
-                name: b["name"].as_str().unwrap_or_default().to_string(),
-                input: b["input"].clone(),
-            }),
-            _ => {}
-        }
-    }
-    Ok(ChatTurn { text, calls })
+    body
 }
 
 fn to_claude_msg(m: &AgentMsg) -> Value {
@@ -533,6 +716,10 @@ fn to_claude_msg(m: &AgentMsg) -> Value {
                     "input": c.input,
                 }));
             }
+            if blocks.is_empty() {
+                // la API rechaza un assistant con content vacío
+                blocks.push(json!({ "type": "text", "text": "(sin texto)" }));
+            }
             json!({ "role": "assistant", "content": blocks })
         }
         AgentMsg::ToolResult { id, content, .. } => json!({
@@ -546,38 +733,66 @@ fn to_claude_msg(m: &AgentMsg) -> Value {
     }
 }
 
+
 // ---------------------------------------------------------------- consumo
 
-/// Consumo acumulado de la sesión (vía chat): tokens, requests y coste.
+/// Consumo acumulado de la sesión: tokens, requests y coste.
 /// Atómicos: el one-shot y el harness corren en hilos distintos.
 pub static TOKENS_IN: AtomicU64 = AtomicU64::new(0);
 pub static TOKENS_OUT: AtomicU64 = AtomicU64::new(0);
+pub static TOKENS_CACHED: AtomicU64 = AtomicU64::new(0);
 pub static COST_MICROS: AtomicU64 = AtomicU64::new(0);
 pub static REQUESTS: AtomicU64 = AtomicU64::new(0);
 
-/// Precio por millón de tokens (input, output) en USD.
-/// Defaults ≈ Claude Sonnet; ajustables con YAAT_PRICE_IN / YAAT_PRICE_OUT.
-fn prices() -> (f64, f64) {
-    let pin = std::env::var("YAAT_PRICE_IN")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(3.0);
-    let pout = std::env::var("YAAT_PRICE_OUT")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(15.0);
-    (pin, pout)
+#[derive(Default, Clone, Copy, Debug)]
+struct Usage {
+    input: u64,
+    output: u64,
+    cache_write: u64,
+    cache_read: u64,
 }
 
-/// Registra el uso de una respuesta. `local` (Ollama) suma tokens pero $0.
-fn track_usage(input: u64, output: u64, local: bool) {
+/// Precio por millón de tokens (input, output) en USD.
+#[derive(Clone, Copy, Debug)]
+struct Pricing {
+    input: f64,
+    output: f64,
+}
+
+impl Pricing {
+    /// YAAT_PRICE_IN/OUT si están; si no, el default de Claude Sonnet solo
+    /// para Claude. Para OpenAI/OpenRouter sin precio configurado no
+    /// inventamos un coste (los precios varían por modelo).
+    fn for_config(cfg: &Config) -> Option<Pricing> {
+        match (cfg.price_in, cfg.price_out, cfg.provider) {
+            (Some(i), Some(o), _) => Some(Pricing { input: i, output: o }),
+            (i, o, ProviderKind::Claude) => Some(Pricing {
+                input: i.unwrap_or(3.0),
+                output: o.unwrap_or(15.0),
+            }),
+            _ => None,
+        }
+    }
+
+    fn cost(&self, u: Usage) -> f64 {
+        // escritura de cache = 1.25× input; lectura de cache = 0.1× input
+        (u.input as f64 * self.input
+            + u.cache_write as f64 * self.input * 1.25
+            + u.cache_read as f64 * self.input * 0.1
+            + u.output as f64 * self.output)
+            / 1_000_000.0
+    }
+}
+
+/// Registra el uso de una respuesta. Sin precio (Ollama, o un modelo sin
+/// precio configurado) suma tokens pero no coste.
+fn track_usage(u: Usage, pricing: Option<Pricing>) {
     REQUESTS.fetch_add(1, Ordering::Relaxed);
-    TOKENS_IN.fetch_add(input, Ordering::Relaxed);
-    TOKENS_OUT.fetch_add(output, Ordering::Relaxed);
-    if !local {
-        let (pin, pout) = prices();
-        let cost = (input as f64 * pin + output as f64 * pout) / 1_000_000.0;
-        COST_MICROS.fetch_add((cost * 1_000_000.0) as u64, Ordering::Relaxed);
+    TOKENS_IN.fetch_add(u.input + u.cache_write + u.cache_read, Ordering::Relaxed);
+    TOKENS_CACHED.fetch_add(u.cache_read, Ordering::Relaxed);
+    TOKENS_OUT.fetch_add(u.output, Ordering::Relaxed);
+    if let Some(p) = pricing {
+        COST_MICROS.fetch_add((p.cost(u) * 1_000_000.0) as u64, Ordering::Relaxed);
     }
 }
 
@@ -589,4 +804,69 @@ pub fn usage_snapshot() -> (u64, u64, u64, f64) {
         REQUESTS.load(Ordering::Relaxed),
         COST_MICROS.load(Ordering::Relaxed) as f64 / 1_000_000.0,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn openai_sin_tool_calls_no_manda_array_vacio() {
+        let m = to_openai_msg(&AgentMsg::Assistant {
+            text: "hola".into(),
+            calls: vec![],
+        });
+        assert!(m.get("tool_calls").is_none());
+        assert_eq!(m["content"], "hola");
+    }
+
+    #[test]
+    fn claude_cachea_system_tools_y_ultimo_mensaje() {
+        let msgs = vec![
+            AgentMsg::User("misión".into()),
+            AgentMsg::Assistant {
+                text: String::new(),
+                calls: vec![ToolCall {
+                    id: "t1".into(),
+                    name: "list_dir".into(),
+                    input: json!({"path": "."}),
+                }],
+            },
+            AgentMsg::ToolResult {
+                id: "t1".into(),
+                name: "list_dir".into(),
+                content: "a\nb".into(),
+            },
+        ];
+        let b = claude_body("m", "sys", &msgs, &tools_schema());
+        assert_eq!(b["system"][0]["cache_control"]["type"], "ephemeral");
+        let tools = b["tools"].as_array().unwrap();
+        assert_eq!(tools.last().unwrap()["cache_control"]["type"], "ephemeral");
+        let last_msg = b["messages"].as_array().unwrap().last().unwrap();
+        assert_eq!(
+            last_msg["content"].as_array().unwrap().last().unwrap()["cache_control"]["type"],
+            "ephemeral"
+        );
+    }
+
+    #[test]
+    fn claude_assistant_vacio_lleva_texto() {
+        let v = to_claude_msg(&AgentMsg::Assistant {
+            text: String::new(),
+            calls: vec![],
+        });
+        assert!(!v["content"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn coste_con_cache() {
+        let p = Pricing { input: 3.0, output: 15.0 };
+        let c = p.cost(Usage {
+            input: 1_000_000,
+            output: 0,
+            cache_write: 0,
+            cache_read: 1_000_000,
+        });
+        assert!((c - 3.3).abs() < 1e-9);
+    }
 }

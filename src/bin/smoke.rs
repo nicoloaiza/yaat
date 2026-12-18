@@ -15,7 +15,7 @@ fn main() {
     println!("[smoke] SO: {}", std::env::consts::OS);
 
     // ---- 1) PTY: zsh real con la integración de yaat ----
-    let pty = match pty::spawn_zsh(100, 30) {
+    let pty = match pty::spawn_zsh(100, 30, None) {
         Ok(p) => p,
         Err(e) => {
             eprintln!("[smoke] FALLO al abrir PTY/zsh: {e}");
@@ -24,7 +24,7 @@ fn main() {
     };
     println!("[smoke] PTY + zsh abiertos ✓");
 
-    let mut term = Terminal::new(100);
+    let mut term = Terminal::new(100, 30);
     let mut parser = vte::Parser::new();
     let start = Instant::now();
     let mut sent_cmd = false;
@@ -85,10 +85,11 @@ fn main() {
     println!("[smoke] BLOQUES OK EN {}", std::env::consts::OS);
 
     // ---- 4) IA one-shot (solo si hay proveedor configurado) ----
-    if std::env::var("YAAT_PROVIDER").is_ok()
-        && (std::env::var("ANTHROPIC_API_KEY").is_ok()
-            || std::env::var("YAAT_PROVIDER").unwrap() == "ollama")
-    {
+    yaat::config::init();
+    let cfg = yaat::config::get();
+    let configured = std::env::var("YAAT_SMOKE_AI").is_ok()
+        && (cfg.provider == yaat::config::ProviderKind::Ollama || !cfg.secrets().is_empty());
+    if configured {
         match yaat::provider::nl_to_command("muestra el directorio actual", "/tmp") {
             Ok((cmd, _exp)) => {
                 println!("[smoke] IA one-shot OK: {cmd}");
