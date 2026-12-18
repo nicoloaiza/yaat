@@ -1,13 +1,23 @@
-//! PTY: lanza zsh con integración de shell inyectada (ZDOTDIR override)
-//! que emite los marcadores OSC 133 (bloques) y OSC 7 (cwd).
+//! PTY: lanza zsh con integración de shell inyectada que emite los
+//! marcadores OSC 133 (A prompt, B inicio del input, C comando, D exit) y
+//! OSC 7 (cwd).
+//!
+//! La inyección usa el truco estándar (kitty/Ghostty): ZDOTDIR apunta a
+//! una carpeta de yaat con un único `.zshenv` que RESTAURA tu ZDOTDIR,
+//! carga tu `.zshenv` y registra los hooks. Después zsh sigue leyendo tus
+//! `.zprofile`, `.zshrc` y `.zlogin` normalmente (es shell de login, así
+//! que el PATH de Homebrew de tu `.zprofile` también está cuando abres
+//! la app desde Finder). Ninguna subshell hereda el ZDOTDIR de yaat.
 
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 use std::fs;
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Mutex};
 use std::thread;
+
+use crate::agent::Notify;
 
 pub struct Pty {
     pub master: Box<dyn MasterPty + Send>,
@@ -26,6 +36,7 @@ impl Pty {
             *guard = None;
         }
     }
+
     pub fn write(&self, bytes: &[u8]) {
         if let Ok(mut w) = self.writer.lock() {
             let _ = w.write_all(bytes);
@@ -43,7 +54,38 @@ impl Pty {
     }
 }
 
-pub fn spawn_zsh(cols: u16, rows: u16) -> Result<Pty, Box<dyn std::error::Error>> {
+/// Ruta de zsh: $SHELL si es zsh; si no, las rutas habituales.
+pub fn zsh_path() -> String {
+    if let Ok(sh) = std::env::var("SHELL") {
+        if sh.ends_with("/zsh") && Path::new(&sh).exists() {
+            return sh;
+        }
+    }
+    for p in ["/bin/zsh", "/usr/bin/zsh", "/opt/homebrew/bin/zsh", "/usr/local/bin/zsh"] {
+        if Path::new(p).exists() {
+            return p.to_string();
+        }
+    }
+    "zsh".into()
+}
+
+/// Directorio inicial: el de la app, salvo "/" (lanzada desde Finder),
+/// que se cambia por el home.
+fn start_dir() -> PathBuf {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    match std::env::current_dir() {
+        Ok(d) if d != Path::new("/") => d,
+        _ => home.unwrap_or_else(|| PathBuf::from("/")),
+    }
+}
+
+/// Lanza zsh en un PTY. `notify` se llama cada vez que llegan bytes (la UI
+/// redibuja solo entonces, en vez de a 60 fps permanentes).
+pub fn spawn_zsh(
+    cols: u16,
+    rows: u16,
+    notify: Option<Notify>,
+) -> Result<Pty, Box<dyn std::error::Error>> {
     let zdot = install_integration()?;
 
     let pty_system = native_pty_system();
@@ -54,26 +96,46 @@ pub fn spawn_zsh(cols: u16, rows: u16) -> Result<Pty, Box<dyn std::error::Error>
         pixel_height: 0,
     })?;
 
-    let mut cmd = CommandBuilder::new("zsh");
+    let mut cmd = CommandBuilder::new(zsh_path());
+    cmd.arg("-l");
     cmd.arg("-i");
+    cmd.cwd(start_dir());
     cmd.env("TERM", "xterm-256color");
+    cmd.env("COLORTERM", "truecolor");
+    cmd.env("TERM_PROGRAM", "yaat");
     cmd.env("COLORFGBG", "15;0");
+    // el ZDOTDIR original (si lo tenías) para restaurarlo en el .zshenv puente
+    match std::env::var_os("ZDOTDIR") {
+        Some(z) => cmd.env("YAAT_ORIG_ZDOTDIR", z),
+        None => cmd.env_remove("YAAT_ORIG_ZDOTDIR"),
+    };
     cmd.env("ZDOTDIR", zdot.as_os_str());
+    if crate::config::get().yaat_prompt {
+        cmd.env("YAAT_OWN_PROMPT", "1");
+    }
+    // las keys de yaat nunca llegan al shell
+    for k in crate::config::KEY_NAMES {
+        cmd.env_remove(k);
+    }
 
     let child = pair.slave.spawn_command(cmd)?;
+    drop(pair.slave);
     let reader = pair.master.try_clone_reader()?;
     let writer = pair.master.take_writer()?;
 
     let (tx, rx) = channel();
     thread::spawn(move || {
         let mut reader = reader;
-        let mut buf = [0u8; 8192];
+        let mut buf = [0u8; 16384];
         loop {
             match reader.read(&mut buf) {
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
                     if tx.send(buf[..n].to_vec()).is_err() {
                         break;
+                    }
+                    if let Some(n) = &notify {
+                        n();
                     }
                 }
             }
@@ -88,27 +150,24 @@ pub fn spawn_zsh(cols: u16, rows: u16) -> Result<Pty, Box<dyn std::error::Error>
     })
 }
 
-/// Crea ~/.config/yaat con .zshrc puente + hooks de integración.
-fn install_integration() -> Result<PathBuf, Box<dyn std::error::Error>> {
-    let home = std::env::var_os("HOME").ok_or("HOME no está definida")?;
-    let dir = PathBuf::from(home)
-        .join(".config")
-        .join("yaat");
-    fs::create_dir_all(&dir)?;
-
-    let integration = r#"# yaat shell integration — bloques via OSC 133
+pub const INTEGRATION: &str = r#"# yaat shell integration — bloques vía OSC 133, cwd vía OSC 7
+[[ -o interactive ]] || return 0
 typeset -gi _yaat_had_cmd=0
 
 _yaat_precmd() {
+  local e=$?
   if (( _yaat_had_cmd )); then
-    printf '\e]133;D;%d\a' $?
+    printf '\e]133;D;%d\a' $e
     _yaat_had_cmd=0
   fi
   printf '\e]133;A\a'
-  # Prompt propio de yaat: la app reconoce el prefijo "> " para leer
-  # el input y decidir en el Enter: comando directo o instrucción para la IA.
-  PROMPT='%(?.%F{green}.%F{red})>%f '
-  unset RPROMPT
+  if [[ -n $YAAT_OWN_PROMPT ]]; then
+    # prompt propio de yaat: > verde (último exit 0) o rojo
+    PROMPT='%(?.%F{green}.%F{red})>%f '
+    unset RPROMPT
+  fi
+  # que este hook corra el ÚLTIMO en la próxima vuelta
+  precmd_functions=(${precmd_functions:#_yaat_precmd} _yaat_precmd)
 }
 
 _yaat_preexec() {
@@ -120,23 +179,46 @@ _yaat_cwd() {
   printf '\e]7;file://%s%s\a' "$HOST" "$PWD"
 }
 
-autoload -Uz add-zsh-hook
+# B = empieza el input: se emite cuando ZLE arranca, justo después de
+# dibujar el prompt (funciona con cualquier prompt: p10k, starship…)
+_yaat_line_init() {
+  printf '\e]133;B\a'
+}
+
+autoload -Uz add-zsh-hook add-zle-hook-widget
 add-zsh-hook precmd _yaat_precmd
 add-zsh-hook preexec _yaat_preexec
 add-zsh-hook chpwd _yaat_cwd
+add-zle-hook-widget line-init _yaat_line_init
 _yaat_cwd
 "#;
-    fs::write(dir.join("shell-integration.zsh"), integration)?;
 
-    // .zshrc puente: respeta el .zshrc del usuario y añade nuestros hooks.
-    let zshrc = format!(
-        r#"# Generado por yaat — no editar a mano (se sobreescribe).
-[[ -f "$HOME/.zshrc" ]] && source "$HOME/.zshrc"
-source "{integration_dir}/shell-integration.zsh"
-"#,
-        integration_dir = dir.display()
-    );
-    fs::write(dir.join(".zshrc"), zshrc)?;
+/// .zshenv puente: restaura tu ZDOTDIR y carga tu .zshenv; luego los hooks.
+pub const BRIDGE_ZSHENV: &str = r#"# Generado por yaat — no editar a mano (se sobreescribe).
+if [[ -n ${YAAT_ORIG_ZDOTDIR-} ]]; then
+  ZDOTDIR=$YAAT_ORIG_ZDOTDIR
+else
+  unset ZDOTDIR
+fi
+unset YAAT_ORIG_ZDOTDIR
+_yaat_integration=${${(%):-%x}:A:h}/shell-integration.zsh
+[[ -f ${ZDOTDIR:-$HOME}/.zshenv ]] && source ${ZDOTDIR:-$HOME}/.zshenv
+[[ -o interactive && -f $_yaat_integration ]] && source $_yaat_integration
+unset _yaat_integration
+"#;
 
+/// Crea ~/.config/yaat/zsh con el .zshenv puente + la integración.
+fn install_integration() -> Result<PathBuf, Box<dyn std::error::Error>> {
+    let dir = crate::config::ensure_dir()?.join("zsh");
+    fs::create_dir_all(&dir)?;
+    write_if_changed(&dir.join("shell-integration.zsh"), INTEGRATION)?;
+    write_if_changed(&dir.join(".zshenv"), BRIDGE_ZSHENV)?;
     Ok(dir)
+}
+
+fn write_if_changed(path: &Path, content: &str) -> std::io::Result<()> {
+    if fs::read_to_string(path).ok().as_deref() == Some(content) {
+        return Ok(());
+    }
+    fs::write(path, content)
 }
