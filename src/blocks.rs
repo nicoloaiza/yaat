@@ -303,10 +303,14 @@ impl Terminal {
                     .and_then(|p| std::str::from_utf8(p).ok())
                     .and_then(|s| s.trim().parse::<i32>().ok())
                     .unwrap_or(0);
+                let cwd = self.cwd.clone();
                 if let Some(b) = self.blocks.last_mut() {
                     let d = b.started.elapsed().as_secs_f64();
                     b.exit = Some(exit);
                     b.duration = Some(d);
+                    // el pie muestra dónde quedaste: tras un `cd`, la carpeta
+                    // nueva (el OSC 7 del chpwd llega antes que este D)
+                    b.cwd = cwd;
                     self.finished = Some((exit, d));
                 }
                 self.phase = Phase::Idle;
@@ -510,6 +514,24 @@ mod tests {
         );
         feed(&mut t, b"\r\n\x1b]133;C\x07\x1b]133;D;0\x07");
         assert_eq!(t.blocks.last().unwrap().command_text(), "ls -la");
+    }
+
+    #[test]
+    fn tras_cd_el_bloque_muestra_la_carpeta_nueva() {
+        let mut t = Terminal::new(80, 24);
+        feed(
+            &mut t,
+            b"\x1b]7;file://mac/Users/nico/Local/Repos/Personal/yaat\x07",
+        );
+        feed(
+            &mut t,
+            b"\x1b]133;A\x07> \x1b]133;B\x07cd ~/Local/Personal\r\n\x1b]133;C\x07",
+        );
+        feed(
+            &mut t,
+            b"\x1b]7;file://mac/Users/nico/Local/Personal\x07\x1b]133;D;0\x07",
+        );
+        assert_eq!(t.blocks.last().unwrap().cwd, "/Users/nico/Local/Personal");
     }
 
     #[test]
