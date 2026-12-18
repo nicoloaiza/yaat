@@ -2,7 +2,7 @@
 
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, Rounding, Shape};
 
-use super::{Session, YaatApp, DOT, EXIT_ERR, TAB_ACTIVE_BG};
+use super::{Session, YaatApp, DOT, EXIT_ERR, EXIT_OK, TAB_ACTIVE_BG};
 use crate::term::DEFAULT_FG;
 
 impl YaatApp {
@@ -31,6 +31,22 @@ impl YaatApp {
         if self.sessions.len() <= 1 || i >= self.sessions.len() {
             return; // siempre dejamos al menos una sesión
         }
+        // pestaña ocupada (comando o agente en curso): pedir confirmación
+        let busy = self.sessions[i].term.phase == crate::blocks::Phase::Output
+            || self.sessions[i].agent.as_ref().is_some_and(|a| !a.done);
+        let now = self.ctx.input(|inp| inp.time);
+        let confirmed = self
+            .confirm_close
+            .is_some_and(|(ci, t)| ci == i && now - t < 4.0);
+        if busy && !confirmed {
+            self.confirm_close = Some((i, now));
+            self.show_toast(format!(
+                "Esa pestaña tiene algo corriendo: ciérrala otra vez ({}W o ✕) para confirmar",
+                crate::platform::MOD_LABEL
+            ));
+            return;
+        }
+        self.confirm_close = None;
         let mut closed = self.sessions.remove(i);
         closed.shutdown();
         if self.active > i || self.active >= self.sessions.len() {
@@ -46,7 +62,9 @@ impl YaatApp {
         }
         self.active = i;
         self.sel = None;
+        self.focused_block = None;
         self.sessions[i].has_new = false;
+        self.sessions[i].bg_exit = None;
         self.sync_active_size();
     }
 
@@ -86,9 +104,9 @@ impl YaatApp {
     /// Una pestaña dibujada a mano: título + zona ✕ integrada.
     /// Devuelve Some(clic_en_✕) si la pestaña recibió un clic.
     fn render_tab(&mut self, ui: &mut egui::Ui, i: usize) -> Option<bool> {
-        let (title, has_new, cwd) = {
+        let (title, has_new, cwd, bg_exit) = {
             let s = &self.sessions[i];
-            (s.title(), s.has_new, s.term.cwd.clone())
+            (s.title(), s.has_new, s.term.cwd.clone(), s.bg_exit)
         };
         let is_active = i == self.active;
 
@@ -123,6 +141,11 @@ impl YaatApp {
         }
 
         let text_pos = Pos2::new(rect.min.x + pad, rect.center().y - galley.size().y / 2.0);
+        // punto verde/rojo: terminó un comando mientras no la mirabas
+        if let Some(e) = bg_exit {
+            let c = if e == 0 { EXIT_OK } else { EXIT_ERR };
+            p.circle_filled(Pos2::new(rect.min.x + 5.0, rect.center().y), 2.5, c);
+        }
         p.add(Shape::galley(text_pos, galley, Color32::WHITE));
 
         let x_zone = Rect::from_min_max(

@@ -80,6 +80,19 @@ Sin archivo o sin key, yaat usa Ollama en `http://127.0.0.1:11434`
 | Doble clic | Comando o respuesta completos del bloque |
 | Triple clic | Línea |
 | `⌘C` / `Ctrl+C` | Con selección copia; sin selección, SIGINT |
+| `⌘1`…`⌘9` · `⌘⇧[` / `⌘⇧]` | Ir a la pestaña n (⌘9 = última) · anterior / siguiente |
+| `⌘↑` / `⌘↓` | Saltar entre bloques (resaltado); `esc` vuelve al prompt |
+| `⌘⇧.` | Plegar / desplegar todas las salidas |
+| `⌥←` / `⌥→` / `⌥⌫` | Palabra anterior / siguiente / borrar palabra |
+| `⌘←` / `⌘→` / `⌘⌫` | Inicio / fin de línea / borrar la línea |
+
+En el pie de cada bloque: **▾/▸** pliega la salida, **reejecutar**, y si
+falló, **◆ arreglar con IA** (propone el comando corregido; tú confirmas).
+Mientras un comando corre, el bloque muestra el tiempo transcurrido. Si una
+pestaña en segundo plano termina un comando, aparece un punto verde/rojo; si
+la ventana no tiene el foco y el comando duró más de 10 s, el icono rebota
+en el Dock. Cerrar una pestaña con algo corriendo pide confirmación. La
+barra de estado muestra el proveedor y modelo activos (clic = configuración).
 
 ### El harness
 

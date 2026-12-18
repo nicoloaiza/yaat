@@ -37,6 +37,9 @@ use selection::{SelGranularity, SelPt, SelRange};
 use settings::SettingsUi;
 
 const FONT_SIZE: f32 = 14.0;
+/// Un comando que dura más que esto avisa al terminar si la ventana no
+/// tiene el foco (rebote del icono en el Dock).
+const LONG_CMD_SECS: f64 = 10.0;
 const TABS_H: f32 = 32.0;
 const STATUS_H: f32 = 32.0;
 /// Márgenes horizontales que se comen columnas: panel central (6+6),
@@ -90,6 +93,9 @@ pub struct Session {
     /// Alturas medidas por bloque: (id, líneas) -> alto. Permite saltarse
     /// el layout de los bloques fuera de la vista.
     heights: HashMap<u64, (usize, f32)>,
+    /// Exit del último comando que terminó mientras la pestaña no se veía
+    /// (punto verde/rojo en la pestaña).
+    bg_exit: Option<i32>,
 }
 
 impl Session {
@@ -104,6 +110,7 @@ impl Session {
             ai_mode: false,
             agent: None,
             heights: HashMap::new(),
+            bg_exit: None,
         })
     }
 
@@ -119,13 +126,20 @@ impl Session {
             .unwrap_or_else(|| "zsh".into())
     }
 
-    fn drain(&mut self, is_active: bool) {
+    /// Procesa la salida pendiente. Devuelve (exit, duración) si terminó
+    /// un comando.
+    fn drain(&mut self, is_active: bool) -> Option<(i32, f64)> {
         while let Ok(bytes) = self.pty.rx.try_recv() {
             self.term.feed(&mut self.parser, &bytes);
             if !is_active {
                 self.has_new = true;
             }
         }
+        let fin = self.term.finished.take();
+        if let (Some((exit, _)), false) = (fin, is_active) {
+            self.bg_exit = Some(exit);
+        }
+        fin
     }
 
     /// ¿Hay algo en curso que muestre tiempo o estado (para redibujar)?
@@ -172,8 +186,25 @@ pub struct YaatApp {
     sel_granularity: SelGranularity,
     /// Eventos de teclado del frame, copiados antes de que egui los vea.
     raw_events: Vec<egui::Event>,
-    /// Error al abrir una pestaña (se muestra en la barra de estado).
+    /// Aviso temporal en la barra de estado (mensaje, momento).
     toast: Option<(String, f64)>,
+    /// Acciones pedidas desde botones de bloques (se aplican tras el render).
+    block_actions: RefCell<Vec<BlockAction>>,
+    /// Bloque enfocado con ⌘↑/⌘↓ (resaltado) y si hay que llevar el scroll.
+    focused_block: Option<u64>,
+    scroll_to_focused: bool,
+    /// Confirmación de cierre de una pestaña ocupada: (índice, momento).
+    confirm_close: Option<(usize, f64)>,
+}
+
+/// Botones del pie de un bloque.
+#[derive(Clone, Debug)]
+pub(super) enum BlockAction {
+    ToggleCollapse(u64),
+    Rerun(String),
+    /// Pedir a la IA el comando corregido: (comando, exit, cola de salida).
+    Fix(String, i32, String),
+    OpenSettings,
 }
 
 impl YaatApp {
@@ -202,6 +233,10 @@ impl YaatApp {
             sel_granularity: SelGranularity::Chars,
             toast: None,
             raw_events: Vec::new(),
+            block_actions: RefCell::new(Vec::new()),
+            focused_block: None,
+            scroll_to_focused: false,
+            confirm_close: None,
         }
     }
 
@@ -214,9 +249,20 @@ impl YaatApp {
     // ------------------------------------------------------ bomba de eventos
 
     fn drain_all(&mut self) {
+        let focused = self.ctx.input(|i| i.viewport().focused).unwrap_or(true);
         for i in 0..self.sessions.len() {
             let is_active = i == self.active;
-            self.sessions[i].drain(is_active);
+            let fin = self.sessions[i].drain(is_active);
+            // comando largo terminado con la ventana en segundo plano:
+            // rebote del icono (macOS) / urgencia (Linux)
+            if let Some((_, d)) = fin {
+                if d >= LONG_CMD_SECS && !focused {
+                    self.ctx
+                        .send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+                            egui::UserAttentionType::Informational,
+                        ));
+                }
+            }
             self.pump_agent(i);
             self.pump_ai(i);
         }
@@ -286,6 +332,49 @@ impl YaatApp {
                     a.done = true;
                     a.running = None;
                     a.steps.push(format!("◆ error: {e}"));
+                }
+            }
+        }
+    }
+
+    /// Botones de los bloques (plegar, reejecutar, arreglar con IA).
+    fn apply_block_actions(&mut self) {
+        let actions: Vec<BlockAction> = self.block_actions.borrow_mut().drain(..).collect();
+        for a in actions {
+            match a {
+                BlockAction::OpenSettings => {
+                    if !self.settings.open {
+                        self.open_settings();
+                    }
+                }
+                BlockAction::ToggleCollapse(id) => {
+                    let s = &mut self.sessions[self.active];
+                    if let Some(b) = s.term.blocks.iter_mut().find(|b| b.id == id) {
+                        b.collapsed = !b.collapsed;
+                    }
+                }
+                BlockAction::Rerun(cmd) => {
+                    let s = &self.sessions[self.active];
+                    if s.term.open_prompt() && s.ai.is_none() {
+                        self.run_ai_suggestion(self.active, &cmd, true);
+                    } else {
+                        self.show_toast("espera a que el prompt esté libre para reejecutar".into());
+                    }
+                }
+                BlockAction::Fix(cmd, exit, tail) => {
+                    if self.sessions[self.active].ai.is_some() {
+                        continue;
+                    }
+                    let tail = crate::secrets::redact(&tail, &crate::config::get().secrets());
+                    let query = format!(
+                        "Este comando falló con exit {exit}: {cmd}\n\
+                         Últimas líneas de su salida:\n{tail}\n\
+                         Propón el comando corregido que logre lo que se intentaba."
+                    );
+                    self.begin_ai(query);
+                    if let Some(ai) = self.sessions[self.active].ai.as_mut() {
+                        ai.query = format!("arreglar: {cmd}");
+                    }
                 }
             }
         }
@@ -375,6 +464,7 @@ impl eframe::App for YaatApp {
             });
 
         self.handle_selection(ctx);
+        self.apply_block_actions();
         self.render_settings(ctx);
 
         // Ningún widget se queda con el foco del teclado: si no, egui usa Tab

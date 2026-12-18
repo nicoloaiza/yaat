@@ -24,6 +24,15 @@ pub(super) enum Action {
     Cancel,
     /// Esc "normal" (sale del modo IA, oculta el reporte o llega al shell).
     Escape,
+    /// ⌘1…⌘8: ir a la pestaña n; ⌘9: la última.
+    SelectTab(usize),
+    NextTab,
+    PrevTab,
+    /// ⌘⇧. plegar / desplegar todas las salidas.
+    ToggleCollapseAll,
+    /// ⌘↑ / ⌘↓: saltar entre bloques.
+    PrevBlock,
+    NextBlock,
 }
 
 /// Modo de entrada según el estado de la sesión activa.
@@ -67,6 +76,7 @@ impl YaatApp {
         let mode = self.input_mode(ctx);
         let app_cursor = self.sessions[self.active].term.app_cursor;
         let bracketed = self.sessions[self.active].term.bracketed_paste;
+        let in_alt = self.sessions[self.active].term.alt.is_some();
 
         let mut out: Vec<u8> = Vec::new();
         let mut actions: Vec<Action> = Vec::new();
@@ -87,7 +97,12 @@ impl YaatApp {
                         Key::Comma => Some(Action::ToggleSettings),
                         Key::K if modifiers.shift => Some(Action::LaunchAgent),
                         Key::K => Some(Action::ToggleAiMode),
-                        _ => None,
+                        Key::OpenBracket if modifiers.shift => Some(Action::PrevTab),
+                        Key::CloseBracket if modifiers.shift => Some(Action::NextTab),
+                        Key::Period if modifiers.shift => Some(Action::ToggleCollapseAll),
+                        Key::ArrowUp if !in_alt => Some(Action::PrevBlock),
+                        Key::ArrowDown if !in_alt => Some(Action::NextBlock),
+                        k => tab_number(k).map(Action::SelectTab),
                     };
                     if let Some(a) = global {
                         actions.push(a);
@@ -200,6 +215,24 @@ impl YaatApp {
                 modifiers,
                 ..
             } => {
+                // macOS: ⌘← / ⌘→ inicio/fin de línea, ⌘⌫ borra la línea
+                if modifiers.mac_cmd {
+                    match key {
+                        Key::ArrowLeft => return out.push(0x01),
+                        Key::ArrowRight => return out.push(0x05),
+                        Key::Backspace => return out.push(0x15),
+                        _ => {}
+                    }
+                }
+                // Option como Meta: palabra a palabra en ZLE
+                if modifiers.alt && !cmd_mod(&modifiers) {
+                    match key {
+                        Key::ArrowLeft => return out.extend_from_slice(b"\x1bb"),
+                        Key::ArrowRight => return out.extend_from_slice(b"\x1bf"),
+                        Key::Backspace => return out.extend_from_slice(b"\x1b\x7f"),
+                        _ => {}
+                    }
+                }
                 if cmd_mod(&modifiers) {
                     if key == Key::C && self.sel.is_some() {
                         // con selección copia; sin selección = SIGINT
@@ -265,8 +298,57 @@ impl YaatApp {
                 }
             }
             Action::LaunchAgent => self.launch_agent(),
+            Action::SelectTab(i) => {
+                let i = if i == usize::MAX {
+                    self.sessions.len() - 1
+                } else {
+                    i
+                };
+                self.activate_tab(i);
+            }
+            Action::NextTab => {
+                let n = self.sessions.len();
+                self.activate_tab((self.active + 1) % n);
+            }
+            Action::PrevTab => {
+                let n = self.sessions.len();
+                self.activate_tab((self.active + n - 1) % n);
+            }
+            Action::ToggleCollapseAll => {
+                let s = &mut self.sessions[self.active];
+                let done = |b: &&mut crate::blocks::Block| b.exit.is_some() && !b.output.is_empty();
+                let any_open = s.term.blocks.iter_mut().filter(done).any(|b| !b.collapsed);
+                for b in s.term.blocks.iter_mut().filter(done) {
+                    b.collapsed = any_open;
+                }
+            }
+            Action::PrevBlock | Action::NextBlock => {
+                let ids: Vec<u64> = self.sessions[self.active]
+                    .term
+                    .blocks
+                    .iter()
+                    .filter(|b| b.exit.is_some())
+                    .map(|b| b.id)
+                    .collect();
+                if ids.is_empty() {
+                    return;
+                }
+                let pos = self
+                    .focused_block
+                    .and_then(|f| ids.iter().position(|&id| id == f));
+                let next = match (a, pos) {
+                    (Action::PrevBlock, None) => Some(ids.len() - 1),
+                    (Action::PrevBlock, Some(p)) => Some(p.saturating_sub(1)),
+                    (_, Some(p)) if p + 1 < ids.len() => Some(p + 1),
+                    // ⌘↓ desde el último: volver al prompt (sin foco)
+                    _ => None,
+                };
+                self.focused_block = next.map(|i| ids[i]);
+                self.scroll_to_focused = self.focused_block.is_some();
+            }
             Action::Copy => self.copy_selection(ctx),
             Action::Submit => {
+                self.focused_block = None;
                 let s = &self.sessions[self.active];
                 let input = s.term.current_input().unwrap_or_default();
                 if input.is_empty() {
@@ -297,6 +379,9 @@ impl YaatApp {
                 }
             }
             Action::Escape => {
+                if self.focused_block.take().is_some() {
+                    return;
+                }
                 if self.settings.open {
                     self.settings.open = false;
                     return;
@@ -316,6 +401,22 @@ impl YaatApp {
             }
         }
     }
+}
+
+/// ⌘1…⌘9 → índice de pestaña (⌘9 = la última, como en los navegadores).
+fn tab_number(k: &Key) -> Option<usize> {
+    Some(match k {
+        Key::Num1 => 0,
+        Key::Num2 => 1,
+        Key::Num3 => 2,
+        Key::Num4 => 3,
+        Key::Num5 => 4,
+        Key::Num6 => 5,
+        Key::Num7 => 6,
+        Key::Num8 => 7,
+        Key::Num9 => usize::MAX,
+        _ => return None,
+    })
 }
 
 /// Heurística local (sin LLM): ¿es un comando zsh o lenguaje natural?

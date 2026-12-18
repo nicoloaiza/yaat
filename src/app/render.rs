@@ -5,7 +5,8 @@ use eframe::egui::{self, Color32, FontId, Pos2, Rect, Rounding, Sense, Shape};
 
 use super::selection::{sel_normalized, HitLine};
 use super::{
-    block_text, paint_diamond, YaatApp, DOT, EXIT_ERR, EXIT_OK, H_CHROME, PILL_BG, STATUS_H, TABS_H,
+    block_text, paint_diamond, BlockAction, YaatApp, DOT, EXIT_ERR, EXIT_OK, H_CHROME, PILL_BG,
+    STATUS_H, TABS_H,
 };
 use crate::blocks::Block;
 use crate::term::{runs, Screen, DEFAULT_FG};
@@ -128,7 +129,7 @@ impl YaatApp {
         let g_hint = ui.ctx().fonts(|f| {
             f.layout_no_wrap(
                 format!(
-                    " {m}K IA · {m}T pestaña · {m}, config ",
+                    " {m}K IA · {m}↑↓ bloques · {m}T pestaña · {m}, config ",
                     m = crate::platform::MOD_LABEL
                 ),
                 fid_hint,
@@ -148,6 +149,18 @@ impl YaatApp {
                 .fonts(|f| f.layout_no_wrap(format!(" {m} "), FontId::proportional(11.0), EXIT_ERR))
         });
 
+        // proveedor/modelo activo: clic abre la configuración
+        let cfg = crate::config::get();
+        let model = cfg.active_model();
+        let model = if model.is_empty() { "auto" } else { model };
+        let g_model = ui.ctx().fonts(|f| {
+            f.layout_no_wrap(
+                format!(" ◆ {} · {} ", cfg.provider.id(), model),
+                FontId::proportional(11.0),
+                Color32::from_gray(150),
+            )
+        });
+
         let painter = ui.painter();
         let pad = 10.0;
         let gap = 10.0;
@@ -164,6 +177,29 @@ impl YaatApp {
                 Color32::WHITE,
             ));
             x += g.size().x + gap;
+        }
+        {
+            let r = Rect::from_min_size(
+                Pos2::new(x, cy - g_model.size().y / 2.0 - 2.0),
+                g_model.size() + egui::vec2(0.0, 4.0),
+            );
+            let resp = ui
+                .interact(r, ui.id().with("status_model"), Sense::click())
+                .on_hover_text("Proveedor y modelo activos · clic para cambiarlos");
+            if resp.hovered() {
+                painter.rect_filled(r, Rounding::same(5.0), Color32::from_rgb(36, 40, 50));
+            }
+            painter.add(Shape::galley(
+                Pos2::new(x, cy - g_model.size().y / 2.0),
+                g_model.clone(),
+                Color32::WHITE,
+            ));
+            if resp.clicked() {
+                self.block_actions
+                    .borrow_mut()
+                    .push(BlockAction::OpenSettings);
+            }
+            x += g_model.size().x + gap;
         }
         // Aviso (si hay) en lugar del hint.
         if let Some(g) = g_toast {
@@ -216,14 +252,25 @@ impl YaatApp {
                             continue;
                         }
                         let is_open = i + 1 == n;
+                        let is_target = self.focused_block == Some(block.id);
+                        // clave de la cache: líneas + si está plegado
                         let lines = block.prompt.lines.len() + block.output.lines.len();
+                        let lines = if block.collapsed {
+                            usize::MAX - lines
+                        } else {
+                            lines
+                        };
                         let top = ui.cursor().top() - origin;
                         // fuera de la vista y con alto conocido: solo espacio
                         if !is_open {
                             if let Some(&(l, h)) = session.heights.get(&block.id) {
                                 let visible = top + h >= view.top() && top <= view.bottom();
                                 if l == lines && !visible {
-                                    ui.allocate_space(egui::vec2(ui.available_width(), h));
+                                    let (_, rect) =
+                                        ui.allocate_space(egui::vec2(ui.available_width(), h));
+                                    if is_target && self.scroll_to_focused {
+                                        ui.scroll_to_rect(rect, Some(egui::Align::Center));
+                                    }
                                     self.skip_counters(block);
                                     continue;
                                 }
@@ -232,14 +279,26 @@ impl YaatApp {
                         let show_cursor =
                             is_open && session.term.open_prompt() && session.term.cursor_visible;
                         let before = ui.cursor().top();
-                        self.render_block(ui, block, show_cursor, cursor_color);
-                        measured.push((block.id, lines, ui.cursor().top() - before));
+                        let running = is_open
+                            && block.exit.is_none()
+                            && session.term.phase == crate::blocks::Phase::Output;
+                        self.render_block(ui, block, show_cursor, cursor_color, running, is_target);
+                        let h = ui.cursor().top() - before;
+                        measured.push((block.id, lines, h));
+                        if is_target && self.scroll_to_focused {
+                            let rect = egui::Rect::from_min_size(
+                                egui::pos2(ui.min_rect().left(), before),
+                                egui::vec2(ui.available_width(), h),
+                            );
+                            ui.scroll_to_rect(rect, Some(egui::Align::Center));
+                        }
                     }
                 }
                 // zonas interactivas (necesitan &mut self)
                 self.render_ai_ui(ui);
                 self.render_agent_ui(ui);
             });
+        self.scroll_to_focused = false;
         let s = &mut self.sessions[self.active];
         for (id, lines, h) in measured {
             s.heights.insert(id, (lines, h));
@@ -257,7 +316,7 @@ impl YaatApp {
     fn skip_counters(&self, block: &Block) {
         *self.hit_counter.borrow_mut() += block.prompt.lines.len() as u64;
         *self.group_counter.borrow_mut() += 1;
-        if !block.output.is_empty() {
+        if !block.output.is_empty() && !block.collapsed {
             *self.hit_counter.borrow_mut() += block.output.lines.len() as u64;
             *self.group_counter.borrow_mut() += 1;
         }
@@ -290,11 +349,19 @@ impl YaatApp {
         block: &Block,
         show_cursor: bool,
         cursor_color: Color32,
+        running: bool,
+        focused: bool,
     ) {
         let header_bg = if block.agent { AGENT_BG } else { PILL_BG };
+        let stroke = if focused {
+            egui::Stroke::new(1.0_f32, DOT)
+        } else {
+            egui::Stroke::NONE
+        };
         // ---- header: prompt + eco del comando ----
         egui::Frame::default()
             .fill(header_bg)
+            .stroke(stroke)
             .inner_margin(egui::Margin::symmetric(6.0, 4.0))
             .rounding(Rounding::same(5.0))
             .show(ui, |ui| {
@@ -310,7 +377,7 @@ impl YaatApp {
             });
 
         // ---- cuerpo: salida ----
-        if !block.output.is_empty() {
+        if !block.output.is_empty() && !block.collapsed {
             egui::Frame::default()
                 .inner_margin(egui::Margin::symmetric(6.0, 2.0))
                 .show(ui, |ui| {
@@ -319,9 +386,39 @@ impl YaatApp {
                 });
         }
 
+        // ---- en curso: tiempo transcurrido ----
+        if running {
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "◆ corriendo · {:.1}s · {}C interrumpe",
+                        block.started.elapsed().as_secs_f64(),
+                        crate::platform::MOD_LABEL
+                    ))
+                    .monospace()
+                    .size(11.0)
+                    .color(DOT),
+                );
+            });
+        }
+
         // ---- pie: exit + duración ----
         if let Some(exit) = block.exit {
             ui.horizontal(|ui| {
+                // plegar / desplegar la salida
+                if !block.output.is_empty() {
+                    let arrow = if block.collapsed { "▸" } else { "▾" };
+                    let r = ui.small_button(arrow).on_hover_text(if block.collapsed {
+                        "mostrar la salida"
+                    } else {
+                        "plegar la salida"
+                    });
+                    if r.clicked() {
+                        self.block_actions
+                            .borrow_mut()
+                            .push(BlockAction::ToggleCollapse(block.id));
+                    }
+                }
                 let (color, label) = if exit == 0 {
                     (EXIT_OK, format!("✓ 0 · {}", block.cwd))
                 } else {
@@ -355,6 +452,37 @@ impl YaatApp {
                 if !block.output.is_empty() && ui.small_button("copiar salida").clicked() {
                     ui.ctx()
                         .output_mut(|o| o.copied_text = block_text(&block.output));
+                }
+                let cmd = block.command_text();
+                if !cmd.is_empty() && ui.small_button("reejecutar").clicked() {
+                    self.block_actions
+                        .borrow_mut()
+                        .push(BlockAction::Rerun(cmd.clone()));
+                }
+                if exit != 0 && !cmd.is_empty() {
+                    let fix = ui
+                        .small_button(egui::RichText::new("◆ arreglar con IA").color(DOT))
+                        .on_hover_text("La IA propone el comando corregido (tú confirmas)");
+                    if fix.clicked() {
+                        let out = block_text(&block.output);
+                        let mut tail: Vec<&str> = out.lines().rev().take(25).collect();
+                        tail.reverse();
+                        self.block_actions.borrow_mut().push(BlockAction::Fix(
+                            cmd,
+                            exit,
+                            tail.join("\n"),
+                        ));
+                    }
+                }
+                if block.collapsed {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{} líneas plegadas",
+                            block.output.lines.len()
+                        ))
+                        .size(11.0)
+                        .weak(),
+                    );
                 }
             });
         }

@@ -34,6 +34,8 @@ pub struct Block {
     pub input_start: Option<(usize, usize)>,
     /// Bloque de un comando del agente (no pasó por tu shell).
     pub agent: bool,
+    /// Plegado en la UI (solo se ve la cabecera y el pie).
+    pub collapsed: bool,
 }
 
 impl Block {
@@ -48,6 +50,7 @@ impl Block {
             cwd: cwd.to_string(),
             input_start: None,
             agent: false,
+            collapsed: false,
         }
     }
 
@@ -99,6 +102,8 @@ pub struct Terminal {
     pub bracketed_paste: bool,
     /// Cursor visible (?25).
     pub cursor_visible: bool,
+    /// Último comando terminado (exit, duración) sin consumir por la UI.
+    pub finished: Option<(i32, f64)>,
 }
 
 impl Terminal {
@@ -114,6 +119,7 @@ impl Terminal {
             app_cursor: false,
             bracketed_paste: false,
             cursor_visible: true,
+            finished: None,
         }
     }
 
@@ -298,8 +304,10 @@ impl Terminal {
                     .and_then(|s| s.trim().parse::<i32>().ok())
                     .unwrap_or(0);
                 if let Some(b) = self.blocks.last_mut() {
+                    let d = b.started.elapsed().as_secs_f64();
                     b.exit = Some(exit);
-                    b.duration = Some(b.started.elapsed().as_secs_f64());
+                    b.duration = Some(d);
+                    self.finished = Some((exit, d));
                 }
                 self.phase = Phase::Idle;
             }
