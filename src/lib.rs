@@ -10,4 +10,5 @@ pub mod config;
 pub mod platform;
 pub mod pty;
 pub mod provider;
+pub mod secrets;
 pub mod term;
