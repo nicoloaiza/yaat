@@ -1,0 +1,27 @@
+#!/bin/sh
+# Hook pre-commit de yaat:
+# NUNCA se suben al repo certificados, claves, perfiles ni artefactos
+# de firma (ni por extensión ni por contenido PEM/PKCS).
+set -e
+
+staged=$(git diff --cached --name-only --diff-filter=ACMR)
+[ -z "$staged" ] && exit 0
+
+bad=$(echo "$staged" | grep -iE '\.(p12|pfx|cer|pem|key|crt|csr|provisionprofile|mobileprovision|keystore|jks)$' || true)
+if [ -n "$bad" ]; then
+  echo "✗ commit rechazado: certificados/claves no van al repo:" >&2
+  echo "$bad" >&2
+  exit 1
+fi
+
+hit=$(echo "$staged" | while IFS= read -r f; do
+  if [ -f "$f" ] && grep -Iqs -E 'BEGIN (CERTIFICATE|PRIVATE KEY|RSA PRIVATE KEY|EC PRIVATE KEY|OPENSSH PRIVATE KEY|PKCS12)' "$f"; then
+    echo "$f"
+  fi
+done)
+if [ -n "$hit" ]; then
+  echo "✗ commit rechazado: contenido de certificado/clave detectado en:" >&2
+  echo "$hit" >&2
+  exit 1
+fi
+exit 0

@@ -1,0 +1,13 @@
+[advisories]
+# Revisar estas excepciones cuando eframe/zbus/webbrowser se actualicen.
+ignore = [
+    # quick-xml 0.30 viene de zbus_xml/zbus-lockstep (accesibilidad D-Bus en
+    # Linux, transitiva de eframe 0.29). Solo parsea XML de introspección de
+    # la sesión D-Bus local; actualizar zbus/accesskit exige subir eframe.
+    "RUSTSEC-2026-0194",
+    "RUSTSEC-2026-0195",
+    # webbrowser 1.1.0 (transitiva de egui-winit/eframe): el arreglo está en
+    # 1.2.2, que exige rustc 1.85 y rompe el MSRV 1.80. yaat no abre URLs
+    # no confiables con el navegador.
+    "RUSTSEC-2026-0257",
+]

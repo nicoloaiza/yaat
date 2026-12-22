@@ -1,0 +1,46 @@
+# Política de dependencias de yaat (cargo deny check).
+# Se ejecuta en CI junto con `cargo audit`.
+
+[advisories]
+ignore = [
+    # quick-xml 0.30 viene de zbus_xml/zbus-lockstep (accesibilidad D-Bus en
+    # Linux, transitiva de eframe 0.29). Solo parsea XML de introspección de
+    # la sesión D-Bus local; actualizar zbus/accesskit exige subir eframe.
+    { id = "RUSTSEC-2026-0194", reason = "zbus_xml (accesibilidad Linux vía eframe 0.29); XML de introspección D-Bus local" },
+    { id = "RUSTSEC-2026-0195", reason = "zbus_xml (accesibilidad Linux vía eframe 0.29); XML de introspección D-Bus local" },
+    # webbrowser 1.1.0: el arreglo está en 1.2.2, que exige rustc 1.85 y
+    # rompe el MSRV 1.80. yaat no abre URLs no confiables con el navegador.
+    { id = "RUSTSEC-2026-0257", reason = "webbrowser 1.1.0 (transitiva de eframe 0.29); el arreglo exige rustc 1.85" },
+]
+unmaintained = "workspace"
+
+[bans]
+multiple-versions = "warn"
+
+[licenses]
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "OFL-1.1",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+exceptions = [
+    # r-efi (UEFI/wasm, no se enlaza en macOS/Linux): licencia LGPL-2.1+.
+    { allow = ["LGPL-2.1-or-later"], crate = "r-efi" },
+    # Fuente por defecto de egui/epaint: licencia propia de Ubuntu Font.
+    { allow = ["LicenseRef-UFL-1.0"], crate = "epaint_default_fonts" },
+]
+private = { ignore = true }
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
